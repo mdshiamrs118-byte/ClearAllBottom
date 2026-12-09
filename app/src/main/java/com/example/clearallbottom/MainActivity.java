@@ -2,32 +2,33 @@ package com.example.clearallbottom;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.net.Uri;
-import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.ArrayAdapter;
-import android.widget.RadioGroup;
-import android.widget.Spinner;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -51,6 +52,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+/**
+ * Settings app for Recents Styler. Soft-card look: a pinned live preview of the Recents
+ * screen at the top, tabs below, and every setting grouped into rounded cards.
+ */
 public class MainActivity extends Activity {
 
     /** The Xposed hook replaces this to return true when the module is active. */
@@ -58,11 +63,38 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    // ---- palette ----
+    private static final int BG = 0xFF1C1B1F;
+    private static final int CARD = 0xFF2B2930;
+    private static final int CARD_HI = 0xFF36343B;
+    private static final int TEXT = 0xFFE6E1E5;
+    private static final int SUB = 0xFFCAC4D0;
+    private static final int MUTED = 0xFF938F99;
+    private static final int ACCENT = 0xFF4FD8B4;
+    private static final int ON_ACCENT = 0xFF00382B;
+    private static final int TRACK = 0xFF49454F;
+    private static final int DANGER = 0xFFFF8A80;
+    private static final int WARN = 0xFFFFB74D;
+
+    private static final String[] TABS = {"Style", "Cards", "Button", "Root", "RAM", "Presets"};
+    private static final String[] STYLE_NAMES = {"Original", "Stack", "Cover flow", "iPhone style"};
+    private static final String[] STYLE_DESC = {
+            "The launcher's stock Recents",
+            "Cards pile up behind each other",
+            "Tilted 3D cards on both sides",
+            "Pile on the left, swipe away to the right"};
+
     private SharedPreferences sp;
-    private boolean shared = true;
-    private TextView previewBtn;
-    private RamView ramPreview;
     private SharedPreferences meta;
+    private boolean shared = true;
+    private RecentsPreview preview;
+    private RamView ramPreview;
+    private TextView styleLabel;
+    private LinearLayout content;
+    private ScrollView contentScroll;
+    private final List<TextView> tabViews = new ArrayList<>();
+    private final List<View> styleTiles = new ArrayList<>();
+    private int tab = 0;
     private Spinner presetSpinner;
     private final List<String> presetNames = new ArrayList<>();
     private static final int REQ_EXPORT = 41;
@@ -84,234 +116,661 @@ public class MainActivity extends Activity {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
+    // ================================================================ screen
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         sp = openPrefs();
         meta = getSharedPreferences("meta", MODE_PRIVATE);
+        tab = Math.max(0, Math.min(TABS.length - 1, meta.getInt("tab", 0)));
         if (sp.getString(Prefs.K_TOKEN, null) == null) {
             sp.edit().putString(Prefs.K_TOKEN, UUID.randomUUID().toString()).apply();
         }
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(36), dp(18), dp(40));
-        scroll.addView(root);
-        setContentView(scroll);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BG);
+        page.setPadding(dp(12), dp(10), dp(12), 0);
+        setContentView(page);
 
-        TextView title = new TextView(this);
-        title.setText("Recents Styler");
-        title.setTextSize(26);
-        title.setTextColor(Color.WHITE);
-        root.addView(title);
+        // ---- title row ----
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(dp(6), 0, dp(2), dp(10));
+        TextView title = text("Recents Styler", 22, TEXT, true);
+        titleRow.addView(title, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        titleRow.addView(statusChip());
+        page.addView(titleRow);
 
-        TextView status = new TextView(this);
-        status.setTextSize(13);
-        status.setPadding(0, dp(4), 0, dp(10));
-        if (isModuleActive()) {
-            status.setText("\u25CF Module active");
-            status.setTextColor(0xFF66BB6A);
-        } else {
-            status.setText("\u25CF Module not active. Enable it in LSPosed (scope: Trebuchet "
-                    + "+ this app), then restart the launcher.");
-            status.setTextColor(0xFFFFB74D);
+        // ---- live preview card ----
+        page.addView(buildPreviewCard());
+
+        // ---- tabs ----
+        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setPadding(0, dp(12), 0, dp(10));
+        for (int i = 0; i < TABS.length; i++) {
+            final int idx = i;
+            TextView t = text(TABS[i], 14, TEXT, false);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(dp(16), dp(9), dp(16), dp(9));
+            t.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectTab(idx);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(8);
+            tabRow.addView(t, lp);
+            tabViews.add(t);
         }
-        root.addView(status);
+        tabScroll.addView(tabRow);
+        page.addView(tabScroll);
 
-        if (!shared) {
-            TextView warn = new TextView(this);
-            warn.setText("Settings can't be shared with the launcher until the module is "
-                    + "enabled in LSPosed. Enable it, reopen this app, and set things again.");
-            warn.setTextColor(0xFFEF5350);
-            warn.setTextSize(13);
-            warn.setPadding(0, 0, 0, dp(10));
-            root.addView(warn);
-        }
+        // ---- tab content ----
+        contentScroll = new ScrollView(this);
+        contentScroll.setVerticalScrollBarEnabled(false);
+        contentScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, 0, 0, dp(28));
+        contentScroll.addView(content);
+        page.addView(contentScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        buildPresetSection(root);
-
-        // ----- Style -----
-        heading(root, "Recents style");
-        RadioGroup group = new RadioGroup(this);
-        String[] names = {"Original (stock)", "Stack", "Cover flow", "iPhone style"};
-        int current = sp.getInt(Prefs.K_STYLE, Prefs.D_STYLE);
-        for (int i = 0; i < names.length; i++) {
-            RadioButton rb = new RadioButton(this);
-            rb.setText(names[i]);
-            rb.setId(1000 + i);
-            rb.setTextColor(Color.WHITE);
-            group.addView(rb);
-        }
-        group.check(1000 + current);
-        group.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(RadioGroup g, int id) {
-                sp.edit().putInt(Prefs.K_STYLE, id - 1000).apply();
-            }
-        });
-        root.addView(group);
-
-        // ----- Card size & shape -----
-        heading(root, "Card size and shape");
-        slider(root, Prefs.K_WIDTH, "Card width", 50, 150, Prefs.D_WIDTH, "%", null);
-        slider(root, Prefs.K_HEIGHT, "Card height", 50, 150, Prefs.D_HEIGHT, "%", null);
-        slider(root, Prefs.K_RADIUS, "Corner roundness", 0, 64, Prefs.D_RADIUS, " dp", "Stock");
-        slider(root, Prefs.K_YOFF, "Move cards up / down", -150, 150, Prefs.D_YOFF, " dp", null);
-        toggle(root, Prefs.K_TRANS_ON, "Smooth transition from stock size to custom size "
-                + "(off = custom size right away)", Prefs.D_TRANS_ON);
-        slider(root, Prefs.K_TRANS_MS, "Transition duration", 100, 800, Prefs.D_TRANS_MS, " ms", null);
-
-        // ----- Stack layout -----
-        heading(root, "Stack layout (not used by Original)");
-        slider(root, Prefs.K_SPACING, "Spacing between cards", 0, 100, Prefs.D_SPACING, "%", null);
-        slider(root, Prefs.K_SHRINK, "Back cards shrink", 0, 25, Prefs.D_SHRINK, "% per step", null);
-        slider(root, Prefs.K_FADE, "Back cards fade", 0, 50, Prefs.D_FADE, "% per step", null);
-        slider(root, Prefs.K_DEPTH, "Cards visible each side", 1, 6, Prefs.D_DEPTH, "", null);
-        slider(root, Prefs.K_LIFT, "Lift of back cards (Stack)", 0, 40, Prefs.D_LIFT, " dp", null);
-        slider(root, Prefs.K_TILT, "Tilt angle (Cover flow)", 0, 80, Prefs.D_TILT, "\u00B0", null);
-        toggle(root, Prefs.K_INVERT, "Invert tilt direction", Prefs.D_INVERT);
-        toggle(root, Prefs.K_FLAT, "Flat tilt, no 3D (use if side cards look black)", Prefs.D_FLAT);
-
-        // ----- Touch -----
-        heading(root, "Touch");
-        toggle(root, Prefs.K_TAP_HOME, "Tap empty space to go home", Prefs.D_TAP_HOME);
-        toggle(root, Prefs.K_ICON_POPUP, "Tap an app icon for the icon popup "
-                + "(freeform, split screen, app info, lock)", Prefs.D_ICON_POPUP);
-
-        // ----- Clear all -----
-        heading(root, "Clear all button");
-        toggle(root, Prefs.K_PIN, "Pin to bottom-center, always visible", Prefs.D_PIN);
-        slider(root, Prefs.K_CLEAR_BOTTOM, "Distance from bottom", 0, 250,
-                Prefs.D_CLEAR_BOTTOM, " dp", null);
-
-        // ----- Clear all look -----
-        heading(root, "Clear all button look");
-        FrameLayout stage = new FrameLayout(this);
-        GradientDrawable stageBg = new GradientDrawable();
-        stageBg.setColor(0xFF3A3A3A);
-        stageBg.setCornerRadius(dp(12));
-        stage.setBackground(stageBg);
-        stage.setPadding(dp(12), dp(18), dp(12), dp(18));
-        previewBtn = new TextView(this);
-        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER);
-        stage.addView(previewBtn, plp);
-        root.addView(stage);
-
-        toggle(root, Prefs.K_BTN_ON, "Use custom look", Prefs.D_BTN_ON);
-        textRow(root, Prefs.K_BTN_TEXT, "Label (empty = default)");
-        colorRow(root, Prefs.K_BTN_TEXT_COLOR, "Text color", Prefs.D_BTN_TEXT_COLOR, false);
-        slider(root, Prefs.K_BTN_TEXT_SIZE, "Text size", 0, 30, Prefs.D_BTN_TEXT_SIZE, " sp", "Stock");
-        toggle(root, Prefs.K_BTN_BOLD, "Bold text", Prefs.D_BTN_BOLD);
-        colorRow(root, Prefs.K_BTN_BG, "Background color and opacity", Prefs.D_BTN_BG, true);
-        slider(root, Prefs.K_BTN_RADIUS, "Corner roundness", 0, 60, Prefs.D_BTN_RADIUS, " dp", null);
-        slider(root, Prefs.K_BTN_W, "Width", 0, 300, Prefs.D_BTN_W, " dp", "Auto");
-        slider(root, Prefs.K_BTN_H, "Height", 0, 120, Prefs.D_BTN_H, " dp", "Auto");
-        slider(root, Prefs.K_BTN_PADX, "Side padding", 0, 60, Prefs.D_BTN_PADX, " dp", "Stock");
-        slider(root, Prefs.K_BTN_STROKE, "Border width", 0, 6, Prefs.D_BTN_STROKE, " dp", "None");
-        colorRow(root, Prefs.K_BTN_STROKE_COLOR, "Border color", Prefs.D_BTN_STROKE_COLOR, true);
-        slider(root, Prefs.K_BTN_SHADOW, "Shadow", 0, 16, Prefs.D_BTN_SHADOW, " dp", "None");
-
-        refreshPreview();
         prefListener = new SharedPreferences.OnSharedPreferenceChangeListener() {
             @Override
             public void onSharedPreferenceChanged(SharedPreferences p, String key) {
-                refreshPreview();
-                refreshRamPreview();
+                if (preview != null) preview.invalidate();
+                if (ramPreview != null) refreshRamPreview();
+                updateStyleLabel();
             }
         };
         sp.registerOnSharedPreferenceChangeListener(prefListener);
 
-        buildRootSection(root);
+        selectTab(tab);
+    }
 
-        // ----- RAM info -----
-        heading(root, "RAM info on Recents");
-        toggle(root, Prefs.K_RAM_ON, "Show RAM used / free / total", Prefs.D_RAM_ON);
+    private View statusChip() {
+        boolean active = isModuleActive();
+        final TextView chip = text(active ? "\u25CF  Active" : "\u25CF  Not active", 12,
+                active ? ACCENT : WARN, true);
+        chip.setPadding(dp(12), dp(6), dp(12), dp(6));
+        chip.setBackground(round(CARD, 16));
+        if (!active) {
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Module not active")
+                            .setMessage("Enable it in LSPosed (scope: Trebuchet + this app), "
+                                    + "then restart the launcher.")
+                            .setPositiveButton("OK", null)
+                            .show();
+                }
+            });
+        }
+        return chip;
+    }
+
+    private View buildPreviewCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(round(CARD, 24));
+        card.setPadding(dp(12), dp(12), dp(14), dp(12));
+
+        preview = new RecentsPreview(this, sp);
+        int h = dp(250);
+        int w = Math.round(h / preview.aspect());
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(w, h);
+        card.addView(preview, plp);
+
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setPadding(dp(14), 0, 0, 0);
+        TextView cap = text("LIVE PREVIEW", 11, ACCENT, true);
+        cap.setLetterSpacing(0.12f);
+        right.addView(cap);
+        styleLabel = text("", 18, TEXT, true);
+        styleLabel.setPadding(0, dp(4), 0, dp(4));
+        right.addView(styleLabel);
+        right.addView(text("Swipe to browse the cards. Tap the phone for full screen.",
+                12, MUTED, false));
+
+        Button restart = makeButton("Restart launcher", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                runRoot("am force-stop com.android.launcher3", "Restarting launcher...");
+            }
+        });
+        LinearLayout.LayoutParams rb = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        rb.topMargin = dp(14);
+        right.addView(restart, rb);
+        card.addView(right, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        preview.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openBigPreview();
+            }
+        });
+        updateStyleLabel();
+        return card;
+    }
+
+
+    /** Full-screen preview. Swipe works here too; the card position carries back. */
+    private void openBigPreview() {
+        final Dialog dlg = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xF2101014);
+        final RecentsPreview big = new RecentsPreview(this, sp);
+        big.setScroll(preview.getScroll());
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int h = dm.heightPixels - dp(110);
+        int w = Math.round(h / big.aspect());
+        if (w > dm.widthPixels - dp(24)) {
+            w = dm.widthPixels - dp(24);
+            h = Math.round(w * big.aspect());
+        }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
+        root.addView(big, lp);
+
+        TextView hint = text("Swipe left or right to browse the cards", 12, SUB, false);
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        hlp.bottomMargin = dp(28);
+        root.addView(hint, hlp);
+
+        TextView close = text("\u2715", 18, TEXT, true);
+        close.setGravity(Gravity.CENTER);
+        close.setBackground(round(CARD, 22));
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dp(44), dp(44),
+                Gravity.TOP | Gravity.END);
+        clp.topMargin = dp(32);
+        clp.rightMargin = dp(16);
+        root.addView(close, clp);
+        View.OnClickListener dismiss = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+            }
+        };
+        close.setOnClickListener(dismiss);
+        root.setOnClickListener(dismiss);
+
+        dlg.setContentView(root);
+        dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(android.content.DialogInterface d) {
+                preview.setScroll(big.getScroll());
+            }
+        });
+        dlg.show();
+    }
+
+    private void updateStyleLabel() {
+        if (styleLabel == null) return;
+        int s = sp.getInt(Prefs.K_STYLE, Prefs.D_STYLE);
+        if (s < 0 || s >= STYLE_NAMES.length) s = 0;
+        styleLabel.setText(STYLE_NAMES[s]);
+    }
+
+    private void selectTab(int idx) {
+        tab = idx;
+        meta.edit().putInt("tab", idx).apply();
+        for (int i = 0; i < tabViews.size(); i++) {
+            TextView t = tabViews.get(i);
+            boolean on = i == idx;
+            t.setBackground(round(on ? ACCENT : CARD, 18));
+            t.setTextColor(on ? ON_ACCENT : TEXT);
+            t.setTypeface(null, on ? Typeface.BOLD : Typeface.NORMAL);
+        }
+        ramPreview = null;
+        presetSpinner = null;
+        styleTiles.clear();
+        content.removeAllViews();
+        if (contentScroll != null) contentScroll.scrollTo(0, 0);
+        addBanners();
+        switch (idx) {
+            case 0: buildStyleTab(); break;
+            case 1: buildCardsTab(); break;
+            case 2: buildButtonTab(); break;
+            case 3: buildRootTab(); break;
+            case 4: buildRamTab(); break;
+            default: buildPresetsTab(); break;
+        }
+    }
+
+    private void addBanners() {
+        if (!shared) {
+            LinearLayout c = newCard();
+            c.addView(text("Settings can't be shared with the launcher yet", 14, DANGER, true));
+            TextView t = text("Enable the module in LSPosed, reopen this app, and set things "
+                    + "again.", 12, SUB, false);
+            t.setPadding(0, dp(4), 0, 0);
+            c.addView(t);
+        }
+        if (!isModuleActive()) {
+            LinearLayout c = newCard();
+            c.addView(text("Module not active", 14, WARN, true));
+            TextView t = text("Enable it in LSPosed (scope: Trebuchet + this app), then "
+                    + "restart the launcher.", 12, SUB, false);
+            t.setPadding(0, dp(4), 0, 0);
+            c.addView(t);
+        }
+    }
+
+    // ================================================================ tabs
+    private void buildStyleTab() {
+        LinearLayout c = newCard();
+        cardTitle(c, "Recents style");
+        int current = sp.getInt(Prefs.K_STYLE, Prefs.D_STYLE);
+        for (int row = 0; row < 2; row++) {
+            LinearLayout r = new LinearLayout(this);
+            for (int col = 0; col < 2; col++) {
+                final int idx = row * 2 + col;
+                LinearLayout tile = new LinearLayout(this);
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setPadding(dp(12), dp(12), dp(12), dp(12));
+                tile.addView(text(STYLE_NAMES[idx], 15, TEXT, true));
+                TextView d = text(STYLE_DESC[idx], 11, SUB, false);
+                d.setPadding(0, dp(3), 0, 0);
+                tile.addView(d);
+                tile.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        sp.edit().putInt(Prefs.K_STYLE, idx).apply();
+                        paintStyleTiles(idx);
+                    }
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                if (col == 0) lp.rightMargin = dp(5); else lp.leftMargin = dp(5);
+                r.addView(tile, lp);
+                styleTiles.add(tile);
+            }
+            LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rl.topMargin = dp(10);
+            c.addView(r, rl);
+        }
+        paintStyleTiles(current);
+
+        c = newCard();
+        cardTitle(c, "Touch");
+        toggle(c, Prefs.K_TAP_HOME, "Tap empty space to go home", null, Prefs.D_TAP_HOME);
+        toggle(c, Prefs.K_ICON_POPUP, "App icon popup",
+                "Tap an app icon for freeform, split screen, app info and lock",
+                Prefs.D_ICON_POPUP);
+    }
+
+    private void paintStyleTiles(int selected) {
+        for (int i = 0; i < styleTiles.size(); i++) {
+            View t = styleTiles.get(i);
+            GradientDrawable g = new GradientDrawable();
+            g.setCornerRadius(dp(16));
+            if (i == selected) {
+                g.setColor(0xFF1F4A3F);
+                g.setStroke(dp(2), ACCENT);
+            } else {
+                g.setColor(CARD_HI);
+                g.setStroke(dp(2), CARD_HI);
+            }
+            t.setBackground(g);
+        }
+    }
+
+    private void buildCardsTab() {
+        LinearLayout c = newCard();
+        cardTitle(c, "Size and shape");
+        slider(c, Prefs.K_WIDTH, "Card width", 50, 150, Prefs.D_WIDTH, "%", null);
+        slider(c, Prefs.K_HEIGHT, "Card height", 50, 150, Prefs.D_HEIGHT, "%", null);
+        slider(c, Prefs.K_RADIUS, "Corner roundness", 0, 64, Prefs.D_RADIUS, " dp", "Stock");
+        slider(c, Prefs.K_YOFF, "Move cards up / down", -150, 150, Prefs.D_YOFF, " dp", null);
+
+        c = newCard();
+        cardTitle(c, "Transition");
+        toggle(c, Prefs.K_TRANS_ON, "Smooth transition",
+                "Animate from stock size to custom size (off = custom size right away)",
+                Prefs.D_TRANS_ON);
+        slider(c, Prefs.K_TRANS_MS, "Duration", 100, 800, Prefs.D_TRANS_MS, " ms", null);
+
+        c = newCard();
+        cardTitle(c, "Stack layout");
+        note(c, "Not used by the Original style.");
+        slider(c, Prefs.K_SPACING, "Spacing between cards", 0, 100, Prefs.D_SPACING, "%", null);
+        slider(c, Prefs.K_SHRINK, "Back cards shrink", 0, 25, Prefs.D_SHRINK, "% per step", null);
+        slider(c, Prefs.K_FADE, "Back cards fade", 0, 50, Prefs.D_FADE, "% per step", null);
+        slider(c, Prefs.K_DEPTH, "Cards visible each side", 1, 6, Prefs.D_DEPTH, "", null);
+        slider(c, Prefs.K_LIFT, "Lift of back cards (Stack)", 0, 40, Prefs.D_LIFT, " dp", null);
+
+        c = newCard();
+        cardTitle(c, "Cover flow tilt");
+        slider(c, Prefs.K_TILT, "Tilt angle", 0, 80, Prefs.D_TILT, "\u00B0", null);
+        toggle(c, Prefs.K_INVERT, "Invert tilt direction", null, Prefs.D_INVERT);
+        toggle(c, Prefs.K_FLAT, "Flat tilt, no 3D",
+                "Use this if the side cards look black", Prefs.D_FLAT);
+    }
+
+    private void buildButtonTab() {
+        LinearLayout c = newCard();
+        cardTitle(c, "Position");
+        toggle(c, Prefs.K_PIN, "Pin to bottom-center", "Always visible", Prefs.D_PIN);
+        slider(c, Prefs.K_CLEAR_BOTTOM, "Distance from bottom", 0, 250,
+                Prefs.D_CLEAR_BOTTOM, " dp", null);
+
+        c = newCard();
+        cardTitle(c, "Look");
+        toggle(c, Prefs.K_BTN_ON, "Use custom look", null, Prefs.D_BTN_ON);
+        textRow(c, Prefs.K_BTN_TEXT, "Label (empty = default)");
+        colorRow(c, Prefs.K_BTN_TEXT_COLOR, "Text color", Prefs.D_BTN_TEXT_COLOR, false);
+        slider(c, Prefs.K_BTN_TEXT_SIZE, "Text size", 0, 30, Prefs.D_BTN_TEXT_SIZE, " sp", "Stock");
+        toggle(c, Prefs.K_BTN_BOLD, "Bold text", null, Prefs.D_BTN_BOLD);
+        colorRow(c, Prefs.K_BTN_BG, "Background color and opacity", Prefs.D_BTN_BG, true);
+
+        c = newCard();
+        cardTitle(c, "Shape");
+        slider(c, Prefs.K_BTN_RADIUS, "Corner roundness", 0, 60, Prefs.D_BTN_RADIUS, " dp", null);
+        slider(c, Prefs.K_BTN_W, "Width", 0, 300, Prefs.D_BTN_W, " dp", "Auto");
+        slider(c, Prefs.K_BTN_H, "Height", 0, 120, Prefs.D_BTN_H, " dp", "Auto");
+        slider(c, Prefs.K_BTN_PADX, "Side padding", 0, 60, Prefs.D_BTN_PADX, " dp", "Stock");
+        slider(c, Prefs.K_BTN_STROKE, "Border width", 0, 6, Prefs.D_BTN_STROKE, " dp", "None");
+        colorRow(c, Prefs.K_BTN_STROKE_COLOR, "Border color", Prefs.D_BTN_STROKE_COLOR, true);
+        slider(c, Prefs.K_BTN_SHADOW, "Shadow", 0, 16, Prefs.D_BTN_SHADOW, " dp", "None");
+    }
+
+    private void buildRootTab() {
+        LinearLayout c = newCard();
+        cardTitle(c, "Clear all actions");
+        note(c, "These need root.");
+        toggle(c, Prefs.K_ROOT_ON, "Root clean when clearing", null, Prefs.D_ROOT_ON);
+        toggle(c, Prefs.K_ROOT_FORCE, "Force-stop cleared apps", null, Prefs.D_ROOT_FORCE);
+        toggle(c, Prefs.K_ROOT_KILLBG, "Kill other background processes", null,
+                Prefs.D_ROOT_KILLBG);
+        toggle(c, Prefs.K_ROOT_DROP, "Free cached memory", "Drop caches", Prefs.D_ROOT_DROP);
+
+        c = newCard();
+        cardTitle(c, "Protected apps");
+        final Button prot = makeButton("", false, null);
+        setProtectedLabel(prot);
+        prot.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showProtectedDialog(prot);
+            }
+        });
+        addButton(c, prot);
+        note(c, "Protected apps stay in Recents when you tap Clear all and are never "
+                + "force-stopped. Swiping a protected card away still removes it.");
+
+        c = newCard();
+        cardTitle(c, "Tools");
+        addButton(c, makeButton("Enable freeform windows (reboot after)", false,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        runRoot("settings put global enable_freeform_support 1; "
+                                        + "settings put global force_resizable_activities 1; "
+                                        + "settings put global freeform_window_management 1",
+                                "Freeform enabled. Reboot for it to take effect.");
+                    }
+                }));
+        addButton(c, makeButton("Test root access", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                testRoot();
+            }
+        }));
+    }
+
+    private void buildRamTab() {
+        LinearLayout c = newCard();
+        cardTitle(c, "RAM info on Recents");
+        toggle(c, Prefs.K_RAM_ON, "Show RAM used / free / total", null, Prefs.D_RAM_ON);
         ramPreview = new RamView(this);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.gravity = Gravity.CENTER_HORIZONTAL;
-        rlp.topMargin = dp(8);
-        rlp.bottomMargin = dp(8);
-        root.addView(ramPreview, rlp);
-        toggle(root, Prefs.K_RAM_BOTTOM, "Show at the bottom instead of the top", Prefs.D_RAM_BOTTOM);
-        slider(root, Prefs.K_RAM_OFFSET, "Distance from the edge", 0, 200, Prefs.D_RAM_OFFSET, " dp", null);
-        slider(root, Prefs.K_RAM_OPACITY, "Card opacity", 10, 100, Prefs.D_RAM_OPACITY, "%", null);
-        toggle(root, Prefs.K_RAM_SWAP, "Also show swap / zram", Prefs.D_RAM_SWAP);
+        rlp.topMargin = dp(10);
+        rlp.bottomMargin = dp(6);
+        c.addView(ramPreview, rlp);
+        toggle(c, Prefs.K_RAM_SWAP, "Also show swap / zram", null, Prefs.D_RAM_SWAP);
+
+        c = newCard();
+        cardTitle(c, "Position and look");
+        toggle(c, Prefs.K_RAM_BOTTOM, "Show at the bottom", "Instead of the top",
+                Prefs.D_RAM_BOTTOM);
+        slider(c, Prefs.K_RAM_OFFSET, "Distance from the edge", 0, 200, Prefs.D_RAM_OFFSET,
+                " dp", null);
+        slider(c, Prefs.K_RAM_OPACITY, "Card opacity", 10, 100, Prefs.D_RAM_OPACITY, "%", null);
         refreshRamPreview();
-
-        // ----- Actions -----
-        Button restart = new Button(this);
-        restart.setText("Restart launcher (root)");
-        restart.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                new Thread(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            Runtime.getRuntime().exec(new String[]{"su", "-c",
-                                    "am force-stop com.android.launcher3"});
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }).start();
-                Toast.makeText(MainActivity.this, "Restarting launcher...", Toast.LENGTH_SHORT).show();
-            }
-        });
-        root.addView(restart);
-
-        Button reset = new Button(this);
-        reset.setText("Reset to defaults");
-        reset.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                SharedPreferences.Editor ed = sp.edit();
-                for (String k : new ArrayList<>(sp.getAll().keySet())) {
-                    if (!Prefs.isGlobalKey(k)) ed.remove(k);
-                }
-                ed.apply();
-                recreate();
-            }
-        });
-        root.addView(reset);
-
-        TextView note = new TextView(this);
-        note.setText("Changes apply live: just open Recents again. Corner roundness 'Stock' "
-                + "keeps the launcher's own corners; values above stock round the cards more.");
-        note.setTextColor(0xFF9E9E9E);
-        note.setTextSize(12);
-        note.setPadding(0, dp(12), 0, 0);
-        root.addView(note);
     }
 
-    private void heading(LinearLayout parent, String text) {
+    private void buildPresetsTab() {
+        LinearLayout c = newCard();
+        cardTitle(c, "Presets");
+        FrameLayout box = new FrameLayout(this);
+        box.setBackground(round(CARD_HI, 14));
+        presetSpinner = new Spinner(this);
+        presetSpinner.setBackground(null);
+        presetSpinner.setPadding(dp(8), 0, dp(36), 0);
+        box.addView(presetSpinner, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        TextView arrow = text("\u25BE", 16, SUB, false);
+        FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.END | Gravity.CENTER_VERTICAL);
+        alp.rightMargin = dp(16);
+        box.addView(arrow, alp);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(8);
+        c.addView(box, blp);
+        refreshPresetList(null);
+
+        LinearLayout row1 = buttonRow(c);
+        row1.addView(rowButton("Load", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                loadSelectedPreset();
+            }
+        }), rowLp(true));
+        row1.addView(rowButton("Save as...", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                saveCurrentAsPreset();
+            }
+        }), rowLp(true));
+        row1.addView(rowButton("Delete", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                deleteSelectedPreset();
+            }
+        }), rowLp(false));
+
+        LinearLayout row2 = buttonRow(c);
+        row2.addView(rowButton("Export", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("application/json");
+                i.putExtra(Intent.EXTRA_TITLE, "recents-styler-presets.json");
+                startActivityForResult(i, REQ_EXPORT);
+            }
+        }), rowLp(true));
+        row2.addView(rowButton("Import", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(i, REQ_IMPORT);
+            }
+        }), rowLp(false));
+
+        c = newCard();
+        cardTitle(c, "Reset");
+        addButton(c, makeButton("Reset to defaults", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Reset to defaults?")
+                        .setMessage("Your look and layout settings go back to their defaults. "
+                                + "Protected apps and root options are kept.")
+                        .setPositiveButton("Reset", new android.content.DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(android.content.DialogInterface d, int w) {
+                                SharedPreferences.Editor ed = sp.edit();
+                                for (String k : new ArrayList<>(sp.getAll().keySet())) {
+                                    if (!Prefs.isGlobalKey(k)) ed.remove(k);
+                                }
+                                ed.apply();
+                                recreate();
+                            }
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            }
+        }));
+        note(c, "Changes apply live: just open Recents again. Corner roundness 'Stock' keeps "
+                + "the launcher's own corners; values above stock round the cards more.");
+    }
+
+    // ================================================================ building blocks
+    private TextView text(String s, int sizeSp, int color, boolean bold) {
         TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(15);
-        tv.setTextColor(0xFF90CAF9);
-        tv.setPadding(0, dp(20), 0, dp(6));
-        parent.addView(tv);
+        tv.setText(s);
+        tv.setTextSize(sizeSp);
+        tv.setTextColor(color);
+        if (bold) tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        return tv;
     }
 
-    private void slider(LinearLayout parent, final String key, final String label,
-                        final int min, int max, int def, final String unit, final String zeroLabel) {
-        final TextView tv = new TextView(this);
-        tv.setTextColor(Color.WHITE);
-        tv.setTextSize(14);
-        tv.setGravity(Gravity.START);
+    private GradientDrawable round(int color, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        return g;
+    }
+
+    private LinearLayout newCard() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(round(CARD, 24));
+        c.setPadding(dp(18), dp(16), dp(18), dp(16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(12);
+        content.addView(c, lp);
+        return c;
+    }
+
+    private void cardTitle(LinearLayout card, String s) {
+        TextView t = text(s, 13, ACCENT, true);
+        t.setPadding(0, 0, 0, dp(2));
+        card.addView(t);
+    }
+
+    private void note(LinearLayout card, String s) {
+        TextView t = text(s, 12, MUTED, false);
+        t.setPadding(0, dp(8), 0, 0);
+        card.addView(t);
+    }
+
+    /** Thin line between rows, except directly under the card title. */
+    private void divider(LinearLayout card) {
+        if (card.getChildCount() <= 1) return;
+        View v = new View(this);
+        v.setBackgroundColor(0x1FFFFFFF);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        lp.topMargin = dp(8);
+        lp.bottomMargin = dp(8);
+        card.addView(v, lp);
+    }
+
+    private Button makeButton(String label, boolean filled, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setAllCaps(false);
+        b.setText(label);
+        b.setTextSize(14);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setTextColor(filled ? ON_ACCENT : TEXT);
+        b.setStateListAnimator(null);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setPadding(dp(14), 0, dp(14), 0);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),
+                round(filled ? ACCENT : CARD_HI, 22), null));
+        if (l != null) b.setOnClickListener(l);
+        return b;
+    }
+
+    private void addButton(LinearLayout card, Button b) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        lp.topMargin = dp(10);
+        card.addView(b, lp);
+    }
+
+    private LinearLayout buttonRow(LinearLayout card) {
+        LinearLayout row = new LinearLayout(this);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        lp.topMargin = dp(10);
+        card.addView(row, lp);
+        return row;
+    }
+
+    private Button rowButton(String label, boolean filled, View.OnClickListener l) {
+        return makeButton(label, filled, l);
+    }
+
+    private LinearLayout.LayoutParams rowLp(boolean gap) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        if (gap) lp.rightMargin = dp(8);
+        return lp;
+    }
+
+    private void slider(LinearLayout card, final String key, final String label,
+                        final int min, int max, int def, final String unit,
+                        final String zeroLabel) {
+        divider(card);
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(text(label, 14, TEXT, false), new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView val = text("", 13, ACCENT, true);
+        val.setPadding(dp(10), dp(3), dp(10), dp(3));
+        val.setBackground(round(0xFF1F4A3F, 12));
+        head.addView(val);
+        card.addView(head);
+
         SeekBar sb = new SeekBar(this);
         sb.setMax(max - min);
         int value = sp.getInt(key, def);
         sb.setProgress(Math.max(0, Math.min(max - min, value - min)));
-        tv.setText(describe(label, value, unit, zeroLabel));
+        sb.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        sb.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        sb.setProgressBackgroundTintList(ColorStateList.valueOf(TRACK));
+        val.setText(describe(value, unit, zeroLabel));
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 int v = progress + min;
-                tv.setText(describe(label, v, unit, zeroLabel));
+                val.setText(describe(v, unit, zeroLabel));
                 if (fromUser) sp.edit().putInt(key, v).apply();
             }
 
@@ -324,79 +783,107 @@ public class MainActivity extends Activity {
                 sp.edit().putInt(key, bar.getProgress() + min).apply();
             }
         });
-        parent.addView(tv);
-        parent.addView(sb);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        card.addView(sb, lp);
     }
 
-    private String describe(String label, int v, String unit, String zeroLabel) {
-        if (v == 0 && zeroLabel != null) return label + ": " + zeroLabel;
-        return label + ": " + v + unit;
+    private String describe(int v, String unit, String zeroLabel) {
+        if (v == 0 && zeroLabel != null) return zeroLabel;
+        return v + unit;
     }
 
-    private void toggle(LinearLayout parent, final String key, String label, boolean def) {
-        Switch sw = new Switch(this);
-        sw.setText(label);
-        sw.setTextColor(Color.WHITE);
+    private void toggle(LinearLayout card, final String key, String label, String desc,
+                        boolean def) {
+        divider(card);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.addView(text(label, 14, TEXT, false));
+        if (desc != null) {
+            TextView d = text(desc, 12, MUTED, false);
+            d.setPadding(0, dp(2), 0, 0);
+            labels.addView(d);
+        }
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        llp.rightMargin = dp(12);
+        row.addView(labels, llp);
+
+        final Switch sw = new Switch(this);
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        sw.setThumbTintList(new ColorStateList(states, new int[]{0xFFFFFFFF, 0xFFCAC4D0}));
+        sw.setTrackTintList(new ColorStateList(states, new int[]{ACCENT, TRACK}));
         sw.setChecked(sp.getBoolean(key, def));
-        sw.setPadding(0, dp(8), 0, dp(8));
         sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton b, boolean checked) {
                 sp.edit().putBoolean(key, checked).apply();
             }
         });
-        parent.addView(sw);
+        row.addView(sw);
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sw.toggle();
+            }
+        });
+        row.setMinimumHeight(dp(40));
+        card.addView(row);
     }
 
-    @Override
-    protected void onDestroy() {
-        if (sp != null && prefListener != null) {
-            sp.unregisterOnSharedPreferenceChangeListener(prefListener);
-        }
-        super.onDestroy();
+    private void textRow(LinearLayout card, final String key, String label) {
+        divider(card);
+        card.addView(text(label, 14, TEXT, false));
+        EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setHint("Clear all");
+        et.setHintTextColor(MUTED);
+        et.setTextColor(TEXT);
+        et.setTextSize(14);
+        et.setBackground(round(CARD_HI, 14));
+        et.setPadding(dp(14), dp(10), dp(14), dp(10));
+        et.setText(sp.getString(key, ""));
+        et.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable e) {
+                sp.edit().putString(key, e.toString()).apply();
+            }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        card.addView(et, lp);
     }
 
-    /** Small live preview of the Clear all button using the current settings. */
-    private void refreshPreview() {
-        if (previewBtn == null) return;
-        TextView tv = previewBtn;
-        String label = sp.getString(Prefs.K_BTN_TEXT, Prefs.D_BTN_TEXT);
-        if (label == null || label.length() == 0) label = "Clear all";
-        tv.setText(label);
-        if (!sp.getBoolean(Prefs.K_BTN_ON, Prefs.D_BTN_ON)) {
-            tv.setBackground(null);
-            tv.setTextColor(Color.WHITE);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            tv.setTypeface(null, Typeface.BOLD);
-            tv.setPadding(dp(8), dp(8), dp(8), dp(8));
-            tv.setWidth(0);
-            tv.setMinWidth(0);
-            tv.setHeight(0);
-            tv.setMinHeight(0);
-            tv.setElevation(0f);
-            return;
-        }
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(sp.getInt(Prefs.K_BTN_BG, Prefs.D_BTN_BG));
-        gd.setCornerRadius(dp(sp.getInt(Prefs.K_BTN_RADIUS, Prefs.D_BTN_RADIUS)));
-        int stroke = sp.getInt(Prefs.K_BTN_STROKE, Prefs.D_BTN_STROKE);
-        if (stroke > 0) {
-            gd.setStroke(dp(stroke), sp.getInt(Prefs.K_BTN_STROKE_COLOR, Prefs.D_BTN_STROKE_COLOR));
-        }
-        tv.setBackground(gd);
-        tv.setTextColor(sp.getInt(Prefs.K_BTN_TEXT_COLOR, Prefs.D_BTN_TEXT_COLOR));
-        int size = sp.getInt(Prefs.K_BTN_TEXT_SIZE, Prefs.D_BTN_TEXT_SIZE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, size > 0 ? size : 14);
-        tv.setTypeface(null, sp.getBoolean(Prefs.K_BTN_BOLD, Prefs.D_BTN_BOLD)
-                ? Typeface.BOLD : Typeface.NORMAL);
-        int padx = sp.getInt(Prefs.K_BTN_PADX, Prefs.D_BTN_PADX);
-        tv.setPadding(dp(padx > 0 ? padx : 16), dp(8), dp(padx > 0 ? padx : 16), dp(8));
-        int w = sp.getInt(Prefs.K_BTN_W, Prefs.D_BTN_W);
-        int hgt = sp.getInt(Prefs.K_BTN_H, Prefs.D_BTN_H);
-        if (w > 0) tv.setWidth(dp(w)); else { tv.setWidth(0); tv.setMinWidth(0); }
-        if (hgt > 0) tv.setHeight(dp(hgt)); else { tv.setHeight(0); tv.setMinHeight(0); }
-        tv.setGravity(Gravity.CENTER);
-        tv.setElevation(dp(sp.getInt(Prefs.K_BTN_SHADOW, Prefs.D_BTN_SHADOW)));
+    private void colorRow(LinearLayout card, final String key, final String label,
+                          final int def, final boolean alpha) {
+        divider(card);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(40));
+        row.addView(text(label, 14, TEXT, false), new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final View swatch = new View(this);
+        paintSwatch(swatch, sp.getInt(key, def));
+        row.addView(swatch, new LinearLayout.LayoutParams(dp(48), dp(30)));
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showColorDialog(key, label, def, alpha, swatch);
+            }
+        });
+        card.addView(row);
     }
 
     private void refreshRamPreview() {
@@ -413,70 +900,21 @@ public class MainActivity extends Activity {
         if (ramPreview != null) ramPreview.refresh();
     }
 
-    private void textRow(LinearLayout parent, final String key, String label) {
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextColor(Color.WHITE);
-        tv.setTextSize(14);
-        tv.setPadding(0, dp(8), 0, 0);
-        parent.addView(tv);
-
-        EditText et = new EditText(this);
-        et.setSingleLine(true);
-        et.setHint("Clear all");
-        et.setHintTextColor(0xFF777777);
-        et.setTextColor(Color.WHITE);
-        et.setText(sp.getString(key, ""));
-        et.addTextChangedListener(new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
-            }
-
-            @Override
-            public void onTextChanged(CharSequence s, int a, int b, int c) {
-            }
-
-            @Override
-            public void afterTextChanged(Editable e) {
-                sp.edit().putString(key, e.toString()).apply();
-            }
-        });
-        parent.addView(et);
+    @Override
+    protected void onDestroy() {
+        if (sp != null && prefListener != null) {
+            sp.unregisterOnSharedPreferenceChangeListener(prefListener);
+        }
+        super.onDestroy();
     }
 
+    // ================================================================ color picker
     private void paintSwatch(View swatch, int color) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
         g.setCornerRadius(dp(6));
         g.setStroke(dp(1), 0xFF9E9E9E);
         swatch.setBackground(g);
-    }
-
-    private void colorRow(LinearLayout parent, final String key, final String label,
-                          final int def, final boolean alpha) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(10), 0, dp(10));
-
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextColor(Color.WHITE);
-        tv.setTextSize(14);
-        row.addView(tv, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        final View swatch = new View(this);
-        paintSwatch(swatch, sp.getInt(key, def));
-        row.addView(swatch, new LinearLayout.LayoutParams(dp(48), dp(30)));
-
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showColorDialog(key, label, def, alpha, swatch);
-            }
-        });
-        parent.addView(row);
     }
 
     private void showColorDialog(final String key, String label, int def, boolean alpha,
@@ -582,68 +1020,6 @@ public class MainActivity extends Activity {
     }
 
     // ================================================================ presets
-    private void buildPresetSection(LinearLayout root) {
-        heading(root, "Presets");
-        presetSpinner = new Spinner(this);
-        refreshPresetList(null);
-        root.addView(presetSpinner);
-
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.addView(smallButton("Load", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                loadSelectedPreset();
-            }
-        }));
-        row1.addView(smallButton("Save as...", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                saveCurrentAsPreset();
-            }
-        }));
-        row1.addView(smallButton("Delete", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                deleteSelectedPreset();
-            }
-        }));
-        root.addView(row1);
-
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.addView(smallButton("Export", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("application/json");
-                i.putExtra(Intent.EXTRA_TITLE, "recents-styler-presets.json");
-                startActivityForResult(i, REQ_EXPORT);
-            }
-        }));
-        row2.addView(smallButton("Import", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("*/*");
-                startActivityForResult(i, REQ_IMPORT);
-            }
-        }));
-        root.addView(row2);
-    }
-
-    private Button smallButton(String text, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setOnClickListener(l);
-        b.setLayoutParams(new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        return b;
-    }
-
     private JSONObject loadPresets() {
         try {
             return new JSONObject(meta.getString("presets", "{}"));
@@ -696,6 +1072,7 @@ public class MainActivity extends Activity {
         ArrayAdapter<String> ad = new ArrayAdapter<>(this,
                 android.R.layout.simple_spinner_item, presetNames);
         ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        if (presetSpinner == null) return;
         presetSpinner.setAdapter(ad);
         if (select != null) {
             int idx = presetNames.indexOf(select);
@@ -704,7 +1081,7 @@ public class MainActivity extends Activity {
     }
 
     private String selectedPreset() {
-        int pos = presetSpinner.getSelectedItemPosition();
+        int pos = presetSpinner == null ? -1 : presetSpinner.getSelectedItemPosition();
         return pos >= 0 && pos < presetNames.size() ? presetNames.get(pos) : null;
     }
 
@@ -846,58 +1223,6 @@ public class MainActivity extends Activity {
     }
 
     // ================================================================ root + protected apps
-    private void buildRootSection(LinearLayout root) {
-        heading(root, "Clear all actions (needs root)");
-        toggle(root, Prefs.K_ROOT_ON, "Root clean when clearing", Prefs.D_ROOT_ON);
-        toggle(root, Prefs.K_ROOT_FORCE, "Force-stop the apps that were cleared", Prefs.D_ROOT_FORCE);
-        toggle(root, Prefs.K_ROOT_KILLBG, "Kill all other background processes", Prefs.D_ROOT_KILLBG);
-        toggle(root, Prefs.K_ROOT_DROP, "Free cached memory (drop caches)", Prefs.D_ROOT_DROP);
-
-        final Button prot = new Button(this);
-        prot.setAllCaps(false);
-        setProtectedLabel(prot);
-        prot.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showProtectedDialog(prot);
-            }
-        });
-        root.addView(prot);
-
-        Button ff = new Button(this);
-        ff.setAllCaps(false);
-        ff.setText("Enable freeform windows (root, reboot after)");
-        ff.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                runRoot("settings put global enable_freeform_support 1; "
-                        + "settings put global force_resizable_activities 1; "
-                        + "settings put global freeform_window_management 1",
-                        "Freeform enabled. Reboot for it to take effect.");
-            }
-        });
-        root.addView(ff);
-
-        Button test = new Button(this);
-        test.setAllCaps(false);
-        test.setText("Test root access");
-        test.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                testRoot();
-            }
-        });
-        root.addView(test);
-
-        TextView note = new TextView(this);
-        note.setText("Protected apps stay in Recents when you tap Clear all and are never "
-                + "force-stopped. Swiping a protected card away still removes it.");
-        note.setTextColor(0xFF9E9E9E);
-        note.setTextSize(12);
-        note.setPadding(0, dp(6), 0, 0);
-        root.addView(note);
-    }
-
     private Set<String> loadProtected() {
         Set<String> s = new HashSet<>();
         String raw = sp.getString(Prefs.K_PROTECTED, "");
