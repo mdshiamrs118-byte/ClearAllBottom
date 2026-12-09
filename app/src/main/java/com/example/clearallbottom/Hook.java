@@ -120,11 +120,6 @@ public class Hook implements IXposedHookLoadPackage {
     private static boolean lastShown = false;
     private static boolean animating = false;
     private static View downIconCard;
-    /** Menu button (the 3 dots) or header area under the finger when the touch started. */
-    private static View downMenu;
-    private static boolean downHeader;
-    /** While a touch that started on a card's menu button is going on: that button. */
-    private static View forwardMenu;
     /** Per card: {time it last became visible, was visible last frame (0/1)}. */
     private static final WeakHashMap<View, long[]> ANIM = new WeakHashMap<>();
     private static volatile int clearBottomDp = Prefs.D_CLEAR_BOTTOM;
@@ -283,19 +278,19 @@ public class Hook implements IXposedHookLoadPackage {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     View b = (View) param.thisObject;
-                    if (!b.getClass().getName().endsWith("ClearAllButton")) return;
-                    if (b.getParent() instanceof ViewGroup
-                            && isRecentsView(b.getParent().getClass())) {
+                    if (b.getParent() instanceof ViewGroup) {
                         place((ViewGroup) b.getParent(), b);
                     }
                 }
             };
-            hookLauncherChain(clearAll, "onLayout", buttonFix);
-            hookLauncherChain(clearAll, "onRecentsViewScroll", buttonFix);
-            hookLauncherChain(clearAll, "onPageScroll", buttonFix);
-            hookLauncherChain(clearAll, "updateAlpha", buttonFix);
-            hookLauncherChain(clearAll, "setContentAlpha", buttonFix);
-            hookLauncherChain(clearAll, "setVisibilityAlpha", buttonFix);
+            hookChain(clearAll, "onLayout", buttonFix);
+            hookChain(clearAll, "onRecentsViewScroll", buttonFix);
+            hookChain(clearAll, "onPageScroll", buttonFix);
+            hookChain(clearAll, "updateAlpha", buttonFix);
+            hookChain(clearAll, "setContentAlpha", buttonFix);
+            hookChain(clearAll, "setVisibilityAlpha", buttonFix);
+            hookChain(clearAll, "setTranslationX", buttonFix);
+            hookChain(clearAll, "setTranslationY", buttonFix);
         }
     }
 
@@ -408,12 +403,29 @@ public class Hook implements IXposedHookLoadPackage {
             float maxDepth = depth + 0.6f;
             float yOff = yOffDp * density;
 
+            // The launcher's own horizontal translation per card (the gap-closing slide while a
+            // card is being dismissed). The launcher only animates the cards it considers
+            // on-screen, but our styles draw far cards too, so those would stay behind and pile up.
+            // carryTx() hands the nearer cards' slide on to the cards beyond them.
+            final IdentityHashMap<View, Float> txEff = new IdentityHashMap<>();
+            List<View> leftSide = new ArrayList<>();
+            List<View> rightSide = new ArrayList<>();
+            for (View c : cards) {
+                txEff.put(c, baseTx(c));
+                float tl = (c.getLeft() + c.getWidth() / 2f - rv.getScrollX() - rvCenter) / step;
+                if (tl < 0f) leftSide.add(c);
+                else rightSide.add(c);
+            }
+            carryTx(leftSide, true, txEff, density);
+            carryTx(rightSide, false, txEff, density);
+
             for (View c : cards) {
                 float layoutCenter = c.getLeft() + c.getWidth() / 2f;
                 float tLayout = (layoutCenter - rv.getScrollX() - rvCenter) / step;
                 // Include the launcher's own horizontal translation (e.g. the gap-closing
                 // slide after a dismiss) so our layout follows where the card would really be.
-                float t = tLayout + easeGap(baseTx(c), step) / step;
+                Float te = txEff.get(c);
+                float t = tLayout + (te == null ? baseTx(c) : te) / step;
                 float tt = Math.abs(t);
                 float s = Math.signum(t);
                 // sort key: ascending = back to front
@@ -522,17 +534,35 @@ public class Hook implements IXposedHookLoadPackage {
     }
 
     /**
-     * The launcher slides the cards on one side toward the gap while a card is dragged up to
-     * dismiss it, tied to the finger. Followed 1:1 that makes those cards morph (resize, untilt)
-     * the moment the drag starts, and only on that side. A cubic ease keeps them nearly still
-     * while the card is just being pulled, and still lands exactly on the launcher's final
-     * position, so nothing jumps when the dismiss finishes.
+     * One side of the carousel, handled from the center outwards: once a card is sliding
+     * (gap closing after a swipe-up dismiss), every farther card that the launcher left
+     * untouched slides by the same amount, so the whole side moves together instead of
+     * the far cards staying piled up.
      */
-    private static float easeGap(float tx, float step) {
-        float a = Math.abs(tx);
-        if (a >= step || step < 1f) return tx;
-        float p = a / step;
-        return Math.signum(tx) * step * p * p * p;
+    private static void carryTx(List<View> side, final boolean left,
+                                IdentityHashMap<View, Float> txEff, float density) {
+        if (side.size() < 2) return;
+        Collections.sort(side, new Comparator<View>() {
+            @Override
+            public int compare(View a, View b) {
+                float ca = a.getLeft() + a.getWidth() / 2f;
+                float cb = b.getLeft() + b.getWidth() / 2f;
+                return left ? Float.compare(cb, ca) : Float.compare(ca, cb);
+            }
+        });
+        float carry = 0f;
+        for (View c : side) {
+            if (Math.abs(baseTy(c)) > 8f * density) continue; // the card being dismissed
+            float own = baseTx(c);
+            if (Math.abs(own) > 0.5f) carry = own;
+            else if (carry != 0f) txEff.put(c, carry);
+        }
+    }
+
+    /** The launcher's own translationY for a card, ignoring what we wrote. */
+    private static float baseTy(View v) {
+        float[] s = STATE.get(v);
+        return (s != null && v.getTranslationY() == s[6]) ? s[7] : v.getTranslationY();
     }
 
     /** Remaining horizontal glide (px) for a card that has to slide into its new spot. */
@@ -790,15 +820,6 @@ public class Hook implements IXposedHookLoadPackage {
                         ViewGroup rv = (ViewGroup) param.thisObject;
                         MotionEvent ev = (MotionEvent) param.args[0];
                         if (handleButtonTouch(rv, ev, param)) return;
-                        if (forwardMenu != null) {
-                            int fa = ev.getActionMasked();
-                            sendToMenu(rv, forwardMenu, ev);
-                            if (fa == MotionEvent.ACTION_UP || fa == MotionEvent.ACTION_CANCEL) {
-                                forwardMenu = null;
-                            }
-                            param.setResult(true);
-                            return;
-                        }
                         if (style == Prefs.STYLE_ORIGINAL && !iconPopup) return;
 
                         int action = ev.getActionMasked();
@@ -809,25 +830,7 @@ public class Hook implements IXposedHookLoadPackage {
                             tapMoved = false;
                             tapActive = true;
                             downIconCard = iconPopup ? iconTargetAt(rv, downX, downY) : null;
-                            downMenu = null;
-                            if (downIconCard == null) {
-                                View menu = menuTargetAt(rv, downX, downY);
-                                if (menu != null) {
-                                    forwardMenu = menu;
-                                    tapActive = false;
-                                    downTarget = null;
-                                    downHeader = false;
-                                    XposedBridge.log(TAG + "menu button touch: "
-                                            + menu.getClass().getName());
-                                    sendToMenu(rv, menu, ev);
-                                    param.setResult(true);
-                                    return;
-                                }
-                            }
-                            downHeader = downIconCard == null && downMenu == null
-                                    && headerAt(rv, downX, downY);
                             downTarget = downIconCard != null ? downIconCard
-                                    : (downMenu != null || downHeader) ? null
                                     : cardAt(rv, downX, downY);
                         } else if (tapActive) {
                             if (action == MotionEvent.ACTION_MOVE) {
@@ -840,32 +843,23 @@ public class Hook implements IXposedHookLoadPackage {
                                 tapActive = false;
                             } else if (action == MotionEvent.ACTION_UP) {
                                 tapActive = false;
-                                if (!tapMoved && !downHeader) {
+                                if (!tapMoved) {
                                     // A tap: stock code must not decide what it hit.
                                     MotionEvent cancel = MotionEvent.obtain(ev);
                                     cancel.setAction(MotionEvent.ACTION_CANCEL);
                                     param.args[0] = cancel;
                                     View iconCard = downIconCard;
                                     View target = downTarget;
-                                    View menu = downMenu;
                                     View upTarget = cardAt(rv, ev.getX(), ev.getY());
                                     if (iconCard != null
                                             && iconTargetAt(rv, ev.getX(), ev.getY()) == iconCard) {
                                         param.setObjectExtra("tapIcon", iconCard);
-                                    } else if (menu != null) {
-                                        // the card's own menu button (3 dots): click it directly
-                                        if (menuTargetAt(rv, ev.getX(), ev.getY()) == menu) {
-                                            param.setObjectExtra("tapMenu", menu);
-                                        }
                                     } else if (target != null && upTarget == target) {
                                         param.setObjectExtra("tapCard", target);
                                     } else if (target == null && upTarget == null && tapHome) {
                                         param.setObjectExtra("tapHome", Boolean.TRUE);
                                     }
                                 }
-                                // header taps (!tapMoved && downHeader) go to the launcher untouched
-                                downMenu = null;
-                                downHeader = false;
                                 downTarget = null;
                             }
                         }
@@ -879,8 +873,6 @@ public class Hook implements IXposedHookLoadPackage {
                     try {
                         Object card = param.getObjectExtra("tapCard");
                         if (card instanceof View) ((View) card).performClick();
-                        Object mn = param.getObjectExtra("tapMenu");
-                        if (mn instanceof View) ((View) mn).performClick();
                         Object ic = param.getObjectExtra("tapIcon");
                         if (ic instanceof View) {
                             openIconPopup((ViewGroup) param.thisObject, (View) ic);
@@ -1057,114 +1049,6 @@ public class Hook implements IXposedHookLoadPackage {
             }
         }
         return null;
-    }
-
-    /** Clickable child inside a card (e.g. the 3-dot menu button) under (x, y), even if it
-     *  sticks out of the card's own bounds. The app icon is handled separately. */
-    private static View menuTargetAt(ViewGroup rv, float x, float y) {
-        List<View> order = buildOrder(rv, false);
-        float pad = 8 * rv.getResources().getDisplayMetrics().density;
-        for (int i = order.size() - 1; i >= 0; i--) {
-            View c = order.get(i);
-            if (!c.getClass().getName().endsWith("TaskView") || !(c instanceof ViewGroup)) continue;
-            if (c.getVisibility() != View.VISIBLE || skipped.contains(c)) continue;
-            float[] pt = {x + rv.getScrollX() - c.getLeft(), y + rv.getScrollY() - c.getTop()};
-            Matrix m = c.getMatrix();
-            if (!m.isIdentity()) {
-                Matrix inv = new Matrix();
-                if (m.invert(inv)) inv.mapPoints(pt);
-            }
-            View hit = clickableAt((ViewGroup) c, pt[0], pt[1], pad, iconOf(c));
-            if (hit != null) return hit;
-        }
-        return null;
-    }
-
-    private static View clickableAt(ViewGroup parent, float px, float py, float pad, View icon) {
-        for (int i = parent.getChildCount() - 1; i >= 0; i--) {
-            View ch = parent.getChildAt(i);
-            if (ch == icon || ch.getVisibility() != View.VISIBLE || ch.getAlpha() < 0.05f) continue;
-            float[] pt = {px + parent.getScrollX() - ch.getLeft(),
-                    py + parent.getScrollY() - ch.getTop()};
-            Matrix m = ch.getMatrix();
-            if (!m.isIdentity()) {
-                Matrix inv = new Matrix();
-                if (m.invert(inv)) inv.mapPoints(pt);
-            }
-            if (pt[0] < -pad || pt[0] > ch.getWidth() + pad
-                    || pt[1] < -pad || pt[1] > ch.getHeight() + pad) continue;
-            if (ch instanceof ViewGroup) {
-                View in = clickableAt((ViewGroup) ch, pt[0], pt[1], pad, icon);
-                if (in != null) return in;
-            }
-            String name = ch.getClass().getName();
-            if (ch.isClickable() && !name.contains("Thumbnail") && !name.endsWith("TaskView")) {
-                return ch;
-            }
-        }
-        return null;
-    }
-
-    /** True if (x, y) is in the strip above a card's thumbnail (title / icon row). */
-    private static boolean headerAt(ViewGroup rv, float x, float y) {
-        List<View> order = buildOrder(rv, false);
-        float d = rv.getResources().getDisplayMetrics().density;
-        for (int i = order.size() - 1; i >= 0; i--) {
-            View c = order.get(i);
-            if (!c.getClass().getName().endsWith("TaskView")) continue;
-            if (c.getVisibility() != View.VISIBLE || skipped.contains(c)) continue;
-            View th = findThumb(c);
-            if (th == null) continue;
-            float[] pt = {x + rv.getScrollX() - c.getLeft(), y + rv.getScrollY() - c.getTop()};
-            Matrix m = c.getMatrix();
-            if (!m.isIdentity()) {
-                Matrix inv = new Matrix();
-                if (m.invert(inv)) inv.mapPoints(pt);
-            }
-            float thumbTop = th.getTop();
-            if (pt[0] >= 0 && pt[0] <= c.getWidth()
-                    && pt[1] >= Math.min(0f, thumbTop) - 64 * d && pt[1] < Math.max(0f, thumbTop)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** Matrix that maps a point in the RecentsView to the local coordinates of a descendant. */
-    private static Matrix toLocal(ViewGroup rv, View target) {
-        List<View> path = new ArrayList<>();
-        for (View v = target; v != null && v != rv; ) {
-            path.add(v);
-            ViewParent p = v.getParent();
-            v = p instanceof View ? (View) p : null;
-        }
-        Matrix total = new Matrix();
-        ViewGroup parent = rv;
-        for (int i = path.size() - 1; i >= 0; i--) {
-            View ch = path.get(i);
-            Matrix step = new Matrix();
-            step.setTranslate(parent.getScrollX() - ch.getLeft(), parent.getScrollY() - ch.getTop());
-            Matrix cm = ch.getMatrix();
-            if (!cm.isIdentity()) {
-                Matrix inv = new Matrix();
-                if (cm.invert(inv)) step.postConcat(inv);
-            }
-            total.postConcat(step);
-            if (ch instanceof ViewGroup) parent = (ViewGroup) ch;
-        }
-        return total;
-    }
-
-    /** Delivers a touch event to a card's menu button, as the launcher itself would. */
-    private static void sendToMenu(ViewGroup rv, View menu, MotionEvent ev) {
-        try {
-            MotionEvent c = MotionEvent.obtain(ev);
-            c.transform(toLocal(rv, menu));
-            menu.dispatchTouchEvent(c);
-            c.recycle();
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "sendToMenu: " + t);
-        }
     }
 
     private static void openIconPopup(ViewGroup rv, View card) {
@@ -1648,21 +1532,6 @@ public class Hook implements IXposedHookLoadPackage {
         }
     }
 
-    /**
-     * Like hookChain, but stops at the first framework class (android.*, java.*), so hooks
-     * never land on TextView / Button / FrameLayout, which every view in the launcher uses.
-     */
-    private static void hookLauncherChain(Class<?> clazz, String name, XC_MethodHook hook) {
-        for (Class<?> c = clazz; c != null && !c.getName().startsWith("android.")
-                && !c.getName().startsWith("java."); c = c.getSuperclass()) {
-            try {
-                XposedBridge.hookAllMethods(c, name, hook);
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + "hook failed " + c.getName() + "." + name + ": " + t);
-            }
-        }
-    }
-
     private static boolean isRecentsView(Class<?> c) {
         for (; c != null; c = c.getSuperclass()) {
             if (c.getName().equals(RV)) return true;
@@ -1693,7 +1562,6 @@ public class Hook implements IXposedHookLoadPackage {
 
     private static void place(ViewGroup rv, View button) {
         if (placing || sizing) return;
-        if (!button.getClass().getName().endsWith("ClearAllButton")) return;
         styleButton(button);
         enforceSize(button);
         if (!pinClear) {
