@@ -413,7 +413,7 @@ public class Hook implements IXposedHookLoadPackage {
                 float tLayout = (layoutCenter - rv.getScrollX() - rvCenter) / step;
                 // Include the launcher's own horizontal translation (e.g. the gap-closing
                 // slide after a dismiss) so our layout follows where the card would really be.
-                float t = tLayout + baseTx(c) / step;
+                float t = tLayout + easeGap(baseTx(c), step) / step;
                 float tt = Math.abs(t);
                 float s = Math.signum(t);
                 // sort key: ascending = back to front
@@ -519,6 +519,20 @@ public class Hook implements IXposedHookLoadPackage {
         order.addAll(cards);
         if (clearAll != null) order.add(clearAll);
         return order;
+    }
+
+    /**
+     * The launcher slides the cards on one side toward the gap while a card is dragged up to
+     * dismiss it, tied to the finger. Followed 1:1 that makes those cards morph (resize, untilt)
+     * the moment the drag starts, and only on that side. A cubic ease keeps them nearly still
+     * while the card is just being pulled, and still lands exactly on the launcher's final
+     * position, so nothing jumps when the dismiss finishes.
+     */
+    private static float easeGap(float tx, float step) {
+        float a = Math.abs(tx);
+        if (a >= step || step < 1f) return tx;
+        float p = a / step;
+        return Math.signum(tx) * step * p * p * p;
     }
 
     /** Remaining horizontal glide (px) for a card that has to slide into its new spot. */
