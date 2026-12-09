@@ -408,28 +408,14 @@ public class Hook implements IXposedHookLoadPackage {
             float maxDepth = depth + 0.6f;
             float yOff = yOffDp * density;
 
-            // The launcher only slides the cards it considers on-screen to close the gap, but our
-            // styles also draw the far cards (squeezed together), which would stay behind and
-            // pile up under the sliding ones. carryTx() passes the slide on to the cards beyond.
-            final IdentityHashMap<View, Float> txEff = new IdentityHashMap<>();
-            List<View> leftSide = new ArrayList<>();
-            List<View> rightSide = new ArrayList<>();
-            for (View c : cards) {
-                txEff.put(c, baseTx(c));
-                float tl = (c.getLeft() + c.getWidth() / 2f - rv.getScrollX() - rvCenter) / step;
-                if (tl < 0f) leftSide.add(c);
-                else rightSide.add(c);
-            }
-            carryTx(leftSide, true, txEff, density);
-            carryTx(rightSide, false, txEff, density);
+            if (applyTransforms) debugDismiss(rv, cards, step, rvCenter, density);
 
             for (View c : cards) {
                 float layoutCenter = c.getLeft() + c.getWidth() / 2f;
                 float tLayout = (layoutCenter - rv.getScrollX() - rvCenter) / step;
                 // Include the launcher's own horizontal translation (e.g. the gap-closing
                 // slide after a dismiss) so our layout follows where the card would really be.
-                Float te = txEff.get(c);
-                float t = tLayout + easeGap(te == null ? baseTx(c) : te, step) / step;
+                float t = tLayout + easeGap(baseTx(c), step) / step;
                 float tt = Math.abs(t);
                 float s = Math.signum(t);
                 // sort key: ascending = back to front
@@ -551,32 +537,36 @@ public class Hook implements IXposedHookLoadPackage {
         return Math.signum(tx) * step * p * p * p;
     }
 
-    /**
-     * One side of the carousel, handled from the center outwards: once a card is sliding
-     * (gap closing after a swipe-up dismiss), every farther card that the launcher left
-     * untouched slides by the same amount, so the whole side moves together.
-     */
-    private static void carryTx(List<View> side, final boolean left,
-                                IdentityHashMap<View, Float> txEff, float density) {
-        if (side.size() < 2) return;
-        Collections.sort(side, new Comparator<View>() {
-            @Override
-            public int compare(View a, View b) {
-                float ca = a.getLeft() + a.getWidth() / 2f;
-                float cb = b.getLeft() + b.getWidth() / 2f;
-                return left ? Float.compare(cb, ca) : Float.compare(ca, cb);
+    private static long dbgAt = 0L;
+
+    /** Diagnostic: while the launcher slides/lifts cards (dismiss), log what it does to each card. */
+    private static void debugDismiss(ViewGroup rv, List<View> cards, float step, float rvCenter,
+                                     float density) {
+        try {
+            boolean active = false;
+            for (View c : cards) {
+                if (Math.abs(baseTx(c)) > 0.5f || Math.abs(baseTy(c)) > 8f * density) {
+                    active = true;
+                    break;
+                }
             }
-        });
-        float carry = 0f;
-        for (View c : side) {
-            if (Math.abs(baseTy(c)) > 8f * density) continue; // the card being dismissed
-            float own = baseTx(c);
-            if (Math.abs(own) > 0.5f) carry = own;
-            else if (carry != 0f) txEff.put(c, carry);
+            long now = SystemClock.uptimeMillis();
+            if (!active || now - dbgAt < 80L) return;
+            dbgAt = now;
+            StringBuilder sb = new StringBuilder(TAG + "dbg step=" + (int) step
+                    + " scroll=" + rv.getScrollX() + " |");
+            for (View c : cards) {
+                float tl = (c.getLeft() + c.getWidth() / 2f - rv.getScrollX() - rvCenter) / step;
+                sb.append(String.format(java.util.Locale.US,
+                        " [tL=%.2f tx=%.2f ty=%.0f a=%.2f vis=%d]",
+                        tl, baseTx(c) / step, baseTy(c), baseAlpha(c),
+                        c.getVisibility() == View.VISIBLE ? 1 : 0));
+            }
+            XposedBridge.log(sb.toString());
+        } catch (Throwable ignored) {
         }
     }
 
-    /** The launcher's own translationY for a card, ignoring what we wrote. */
     private static float baseTy(View v) {
         float[] s = STATE.get(v);
         return (s != null && v.getTranslationY() == s[6]) ? s[7] : v.getTranslationY();
