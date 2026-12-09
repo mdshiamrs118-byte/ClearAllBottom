@@ -275,6 +275,8 @@ public class Hook implements IXposedHookLoadPackage {
         hookClearAll(recentsView);
         hookTouchOrder();
         hookButtonTouch();
+        hookTranslationGetter();
+        hookDismissStart(recentsView);
 
         Class<?> clearAll = XposedHelpers.findClassIfExists(
                 "com.android.quickstep.views.ClearAllButton", lpparam.classLoader);
@@ -593,10 +595,85 @@ public class Hook implements IXposedHookLoadPackage {
         return (s != null && v.getAlpha() == s[8]) ? s[9] : v.getAlpha();
     }
 
+
+    /** True while our own code reads a card's translationX (must see the real, written value). */
+    private static boolean rawRead = false;
+
+    private static float rawTx(View v) {
+        rawRead = true;
+        try {
+            return v.getTranslationX();
+        } finally {
+            rawRead = false;
+        }
+    }
+
+    /**
+     * The launcher's dismiss animation slides the cards on one side toward the gap with an
+     * animator that starts from the card's CURRENT translationX. That value is our own style
+     * offset, so the launcher's "base" got polluted with it and the left cards were styled as if
+     * they sat at a different slot (wrong size / tilt / position). Anything outside our own code
+     * that reads a styled card's translationX now gets the launcher's own value instead.
+     */
+    private static void hookTranslationGetter() {
+        try {
+            XposedHelpers.findAndHookMethod(View.class, "getTranslationX", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (rawRead || style == Prefs.STYLE_ORIGINAL) return;
+                    float[] s = STATE.get(param.thisObject);
+                    if (s == null) return;
+                    Object r = param.getResult();
+                    if (r instanceof Float && ((Float) r).floatValue() == s[4]) {
+                        param.setResult(s[5]);
+                    }
+                }
+            });
+            XposedBridge.log(TAG + "translationX getter hooked");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "hookTranslationGetter: " + t);
+        }
+    }
+
+    /**
+     * Second line of defence: right before the launcher builds a dismiss animation, put every
+     * styled card back to the launcher's own translationX so the animator starts from it.
+     * Our next pre-draw re-applies the style.
+     */
+    private static void hookDismissStart(Class<?> recentsView) {
+        XC_MethodHook h = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                try {
+                    if (!isRecentsView(param.thisObject.getClass())) return;
+                    ViewGroup rv = (ViewGroup) param.thisObject;
+                    for (int i = 0; i < rv.getChildCount(); i++) {
+                        View v = rv.getChildAt(i);
+                        float[] s = STATE.get(v);
+                        if (s != null && rawTx(v) == s[4]) v.setTranslationX(s[5]);
+                    }
+                } catch (Throwable t) {
+                    XposedBridge.log(TAG + "dismissStart: " + t);
+                }
+            }
+        };
+        int n = 0;
+        for (Class<?> c = recentsView; c != null && c != ViewGroup.class && c != Object.class;
+             c = c.getSuperclass()) {
+            try {
+                n += XposedBridge.hookAllMethods(c, "createTaskDismissAnimation", h).size();
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "hookDismissStart: " + t);
+            }
+        }
+        XposedBridge.log(TAG + "createTaskDismissAnimation hooks: " + n);
+    }
+
     /** The launcher's own translationX for a card, ignoring what we wrote. */
     private static float baseTx(View v) {
         float[] s = STATE.get(v);
-        return (s != null && v.getTranslationX() == s[4]) ? s[5] : v.getTranslationX();
+        float cur = rawTx(v);
+        return (s != null && cur == s[4]) ? s[5] : cur;
     }
 
     /** Sets scale/translation/alpha as (launcher's own value) combined with our effect. */
@@ -611,7 +688,8 @@ public class Hook implements IXposedHookLoadPackage {
         // [lastSX, baseSX, lastSY, baseSY, lastTX, baseTX, lastTY, baseTY, lastA, baseA]
         float bSX = (v.getScaleX() == s[0]) ? s[1] : v.getScaleX();
         float bSY = (v.getScaleY() == s[2]) ? s[3] : v.getScaleY();
-        float bTX = (v.getTranslationX() == s[4]) ? s[5] : v.getTranslationX();
+        float curTX = rawTx(v);
+        float bTX = (curTX == s[4]) ? s[5] : curTX;
         float bTY = (v.getTranslationY() == s[6]) ? s[7] : v.getTranslationY();
         float bA = (v.getAlpha() == s[8]) ? s[9] : v.getAlpha();
 
@@ -631,7 +709,7 @@ public class Hook implements IXposedHookLoadPackage {
 
         s[0] = v.getScaleX();        s[1] = bSX;
         s[2] = v.getScaleY();        s[3] = bSY;
-        s[4] = v.getTranslationX();  s[5] = bTX;
+        s[4] = rawTx(v);  s[5] = bTX;
         s[6] = v.getTranslationY();  s[7] = bTY;
         s[8] = v.getAlpha();         s[9] = bA;
     }
@@ -645,7 +723,7 @@ public class Hook implements IXposedHookLoadPackage {
             if (s != null) {
                 if (v.getScaleX() == s[0]) v.setScaleX(s[1]);
                 if (v.getScaleY() == s[2]) v.setScaleY(s[3]);
-                if (v.getTranslationX() == s[4]) v.setTranslationX(s[5]);
+                if (rawTx(v) == s[4]) v.setTranslationX(s[5]);
                 if (v.getTranslationY() == s[6]) v.setTranslationY(s[7]);
                 if (v.getAlpha() == s[8]) v.setAlpha(s[9]);
                 v.setRotationY(0f);
@@ -1438,7 +1516,7 @@ public class Hook implements IXposedHookLoadPackage {
             float rvCenter = rv.getWidth() / 2f;
             float best = Float.MAX_VALUE;
             for (View c : keep) {
-                float center = c.getLeft() + c.getWidth() / 2f + c.getTranslationX() - rv.getScrollX();
+                float center = c.getLeft() + c.getWidth() / 2f + rawTx(c) - rv.getScrollX();
                 GLIDE_OLD.put(c, center);
                 if (Math.abs(center - rvCenter) < best) {
                     best = Math.abs(center - rvCenter);
@@ -1520,7 +1598,7 @@ public class Hook implements IXposedHookLoadPackage {
             for (Map.Entry<View, Float> e : new ArrayList<>(GLIDE_OLD.entrySet())) {
                 View c = e.getKey();
                 if (c == null || c.getParent() != rv) continue;
-                float nc = c.getLeft() + c.getWidth() / 2f + c.getTranslationX() - rv.getScrollX();
+                float nc = c.getLeft() + c.getWidth() / 2f + rawTx(c) - rv.getScrollX();
                 float delta = e.getValue() - nc;
                 if (Math.abs(delta) > 1f) GLIDE.put(c, new float[]{delta, now});
             }
