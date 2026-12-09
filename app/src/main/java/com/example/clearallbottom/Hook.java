@@ -123,6 +123,8 @@ public class Hook implements IXposedHookLoadPackage {
     /** Menu button (the 3 dots) or header area under the finger when the touch started. */
     private static View downMenu;
     private static boolean downHeader;
+    /** While a touch that started on a card's menu button is going on: that button. */
+    private static View forwardMenu;
     /** Per card: {time it last became visible, was visible last frame (0/1)}. */
     private static final WeakHashMap<View, long[]> ANIM = new WeakHashMap<>();
     private static volatile int clearBottomDp = Prefs.D_CLEAR_BOTTOM;
@@ -774,6 +776,15 @@ public class Hook implements IXposedHookLoadPackage {
                         ViewGroup rv = (ViewGroup) param.thisObject;
                         MotionEvent ev = (MotionEvent) param.args[0];
                         if (handleButtonTouch(rv, ev, param)) return;
+                        if (forwardMenu != null) {
+                            int fa = ev.getActionMasked();
+                            sendToMenu(rv, forwardMenu, ev);
+                            if (fa == MotionEvent.ACTION_UP || fa == MotionEvent.ACTION_CANCEL) {
+                                forwardMenu = null;
+                            }
+                            param.setResult(true);
+                            return;
+                        }
                         if (style == Prefs.STYLE_ORIGINAL && !iconPopup) return;
 
                         int action = ev.getActionMasked();
@@ -784,7 +795,21 @@ public class Hook implements IXposedHookLoadPackage {
                             tapMoved = false;
                             tapActive = true;
                             downIconCard = iconPopup ? iconTargetAt(rv, downX, downY) : null;
-                            downMenu = downIconCard == null ? menuTargetAt(rv, downX, downY) : null;
+                            downMenu = null;
+                            if (downIconCard == null) {
+                                View menu = menuTargetAt(rv, downX, downY);
+                                if (menu != null) {
+                                    forwardMenu = menu;
+                                    tapActive = false;
+                                    downTarget = null;
+                                    downHeader = false;
+                                    XposedBridge.log(TAG + "menu button touch: "
+                                            + menu.getClass().getName());
+                                    sendToMenu(rv, menu, ev);
+                                    param.setResult(true);
+                                    return;
+                                }
+                            }
                             downHeader = downIconCard == null && downMenu == null
                                     && headerAt(rv, downX, downY);
                             downTarget = downIconCard != null ? downIconCard
@@ -1089,6 +1114,43 @@ public class Hook implements IXposedHookLoadPackage {
             }
         }
         return false;
+    }
+
+    /** Matrix that maps a point in the RecentsView to the local coordinates of a descendant. */
+    private static Matrix toLocal(ViewGroup rv, View target) {
+        List<View> path = new ArrayList<>();
+        for (View v = target; v != null && v != rv; ) {
+            path.add(v);
+            ViewParent p = v.getParent();
+            v = p instanceof View ? (View) p : null;
+        }
+        Matrix total = new Matrix();
+        ViewGroup parent = rv;
+        for (int i = path.size() - 1; i >= 0; i--) {
+            View ch = path.get(i);
+            Matrix step = new Matrix();
+            step.setTranslate(parent.getScrollX() - ch.getLeft(), parent.getScrollY() - ch.getTop());
+            Matrix cm = ch.getMatrix();
+            if (!cm.isIdentity()) {
+                Matrix inv = new Matrix();
+                if (cm.invert(inv)) step.postConcat(inv);
+            }
+            total.postConcat(step);
+            if (ch instanceof ViewGroup) parent = (ViewGroup) ch;
+        }
+        return total;
+    }
+
+    /** Delivers a touch event to a card's menu button, as the launcher itself would. */
+    private static void sendToMenu(ViewGroup rv, View menu, MotionEvent ev) {
+        try {
+            MotionEvent c = MotionEvent.obtain(ev);
+            c.transform(toLocal(rv, menu));
+            menu.dispatchTouchEvent(c);
+            c.recycle();
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "sendToMenu: " + t);
+        }
     }
 
     private static void openIconPopup(ViewGroup rv, View card) {
