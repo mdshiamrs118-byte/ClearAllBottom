@@ -1,5 +1,6 @@
 package com.example.clearallbottom;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Camera;
@@ -10,7 +11,11 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.animation.DecelerateInterpolator;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -28,7 +33,8 @@ public class RecentsPreview extends View {
 
     private static final int[] ACCENTS = {
             0xFF4FD8B4, 0xFFFF8A65, 0xFF7C9CFF, 0xFFFFD54F, 0xFFBA8CFF, 0xFFF06292, 0xFF81C784};
-    private static final String[] NAMES = {"Chrome", "Photos", "Notes", "Maps", "Music", "Mail", "Files"};
+    private static final String[] NAMES = {"Chrome", "Photos", "Notes", "Maps", "Music", "Mail",
+            "Files", "Camera", "Clock", "Settings", "Calendar", "Messages"};
 
     private final SharedPreferences sp;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -37,6 +43,13 @@ public class RecentsPreview extends View {
     private final Matrix m = new Matrix();
     private final float d;
     private final float screenW, screenH;
+    /** Which card is in focus; fractional while swiping. 0 = first card. */
+    private float scroll = 0f;
+    private ValueAnimator anim;
+    private VelocityTracker vt;
+    private float downX, lastX;
+    private boolean dragging;
+    private final int slop;
 
     public RecentsPreview(Context c, SharedPreferences sp) {
         super(c);
@@ -44,6 +57,86 @@ public class RecentsPreview extends View {
         d = c.getResources().getDisplayMetrics().density;
         screenW = c.getResources().getDisplayMetrics().widthPixels;
         screenH = c.getResources().getDisplayMetrics().heightPixels;
+        slop = ViewConfiguration.get(c).getScaledTouchSlop();
+    }
+
+    public float getScroll() {
+        return scroll;
+    }
+
+    public void setScroll(float v) {
+        scroll = Math.max(-0.35f, Math.min(NAMES.length - 1 + 0.35f, v));
+        invalidate();
+    }
+
+    /** Distance between two neighbouring cards, in view pixels. */
+    private float stepView() {
+        return screenW * 0.69f * 1.1f * (getWidth() / screenW);
+    }
+
+    private void snapTo(float target) {
+        final float to = Math.max(0, Math.min(NAMES.length - 1, Math.round(target)));
+        if (anim != null) anim.cancel();
+        anim = ValueAnimator.ofFloat(scroll, to);
+        anim.setDuration(240);
+        anim.setInterpolator(new DecelerateInterpolator());
+        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator a) {
+                scroll = (Float) a.getAnimatedValue();
+                invalidate();
+            }
+        });
+        anim.start();
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                if (anim != null) anim.cancel();
+                downX = lastX = e.getX();
+                dragging = false;
+                if (vt != null) vt.recycle();
+                vt = VelocityTracker.obtain();
+                vt.addMovement(e);
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (vt != null) vt.addMovement(e);
+                if (!dragging && Math.abs(e.getX() - downX) > slop) dragging = true;
+                if (dragging) {
+                    float dx = e.getX() - lastX;
+                    setScroll(scroll - dx / Math.max(1f, stepView()));
+                }
+                lastX = e.getX();
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (vt != null) vt.addMovement(e);
+                if (dragging) {
+                    float vx = 0f;
+                    if (vt != null) {
+                        vt.computeCurrentVelocity(1000);
+                        vx = vt.getXVelocity();
+                    }
+                    snapTo(scroll - vx / Math.max(1f, stepView()) * 0.18f);
+                } else if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                    performClick();
+                }
+                if (vt != null) {
+                    vt.recycle();
+                    vt = null;
+                }
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    @Override
+    public boolean performClick() {
+        return super.performClick();
     }
 
     /** Aspect ratio (height / width) of the real screen. */
@@ -66,7 +159,8 @@ public class RecentsPreview extends View {
         canvas.save();
         r.set(0, 0, getWidth(), getHeight());
         android.graphics.Path clip = new android.graphics.Path();
-        clip.addRoundRect(r, 14 * d, 14 * d, android.graphics.Path.Direction.CW);
+        float sr = getWidth() * 0.09f;
+        clip.addRoundRect(r, sr, sr, android.graphics.Path.Direction.CW);
         canvas.clipPath(clip);
 
         // wallpaper
@@ -109,12 +203,12 @@ public class RecentsPreview extends View {
         float step = cardW * 1.1f;
         float maxDepth = depth + 0.6f;
 
-        final int n = 9; // sample cards: positions -4..4 around the focused one
+        final int n = NAMES.length; // sample cards, swipe to browse them
         final float[] tArr = new float[n];
         List<Integer> order = new ArrayList<>();
         final float[] key = new float[n];
         for (int idx = 0; idx < n; idx++) {
-            float t = idx - 4;
+            float t = idx - scroll;
             tArr[idx] = t;
             float tt = Math.abs(t);
             if (style == Prefs.STYLE_IPHONE) key[idx] = t < 0 ? -tt : tt + 0.0001f;
@@ -133,7 +227,7 @@ public class RecentsPreview extends View {
             float tt = Math.abs(t);
             float s = Math.signum(t);
             if (style != Prefs.STYLE_ORIGINAL && tt > maxDepth) continue;
-            if (style == Prefs.STYLE_ORIGINAL && tt > 1.6f) continue;
+            if (style == Prefs.STYLE_ORIGINAL && tt > 1.7f) continue;
 
             float eff = tt <= 1f ? tt : 1f + 0.35f * (tt - 1f);
             float scale = 1f, visual = t * step, dy = 0f, alpha = 1f, rot = 0f, squeeze = 1f;

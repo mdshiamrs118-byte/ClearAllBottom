@@ -2,6 +2,7 @@ package com.example.clearallbottom;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
@@ -94,7 +95,6 @@ public class MainActivity extends Activity {
     private final List<TextView> tabViews = new ArrayList<>();
     private final List<View> styleTiles = new ArrayList<>();
     private int tab = 0;
-    private boolean previewBig = false;
     private Spinner presetSpinner;
     private final List<String> presetNames = new ArrayList<>();
     private static final int REQ_EXPORT = 41;
@@ -226,9 +226,9 @@ public class MainActivity extends Activity {
         card.setPadding(dp(12), dp(12), dp(14), dp(12));
 
         preview = new RecentsPreview(this, sp);
-        int h = dp(210);
+        int h = dp(250);
         int w = Math.round(h / preview.aspect());
-        final LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(w, h);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(w, h);
         card.addView(preview, plp);
 
         LinearLayout right = new LinearLayout(this);
@@ -240,7 +240,7 @@ public class MainActivity extends Activity {
         styleLabel = text("", 18, TEXT, true);
         styleLabel.setPadding(0, dp(4), 0, dp(4));
         right.addView(styleLabel);
-        right.addView(text("Updates as you change settings. Tap the phone to make it bigger.",
+        right.addView(text("Swipe to browse the cards. Tap the phone for full screen.",
                 12, MUTED, false));
 
         Button restart = makeButton("Restart launcher", false, new View.OnClickListener() {
@@ -259,15 +259,63 @@ public class MainActivity extends Activity {
         preview.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                previewBig = !previewBig;
-                int hh = dp(previewBig ? 320 : 210);
-                plp.height = hh;
-                plp.width = Math.round(hh / preview.aspect());
-                preview.setLayoutParams(plp);
+                openBigPreview();
             }
         });
         updateStyleLabel();
         return card;
+    }
+
+
+    /** Full-screen preview. Swipe works here too; the card position carries back. */
+    private void openBigPreview() {
+        final Dialog dlg = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xF2101014);
+        final RecentsPreview big = new RecentsPreview(this, sp);
+        big.setScroll(preview.getScroll());
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int h = dm.heightPixels - dp(110);
+        int w = Math.round(h / big.aspect());
+        if (w > dm.widthPixels - dp(24)) {
+            w = dm.widthPixels - dp(24);
+            h = Math.round(w * big.aspect());
+        }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
+        root.addView(big, lp);
+
+        TextView hint = text("Swipe left or right to browse the cards", 12, SUB, false);
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        hlp.bottomMargin = dp(28);
+        root.addView(hint, hlp);
+
+        TextView close = text("\u2715", 18, TEXT, true);
+        close.setGravity(Gravity.CENTER);
+        close.setBackground(round(CARD, 22));
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dp(44), dp(44),
+                Gravity.TOP | Gravity.END);
+        clp.topMargin = dp(32);
+        clp.rightMargin = dp(16);
+        root.addView(close, clp);
+        View.OnClickListener dismiss = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+            }
+        };
+        close.setOnClickListener(dismiss);
+        root.setOnClickListener(dismiss);
+
+        dlg.setContentView(root);
+        dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(android.content.DialogInterface d) {
+                preview.setScroll(big.getScroll());
+            }
+        });
+        dlg.show();
     }
 
     private void updateStyleLabel() {
