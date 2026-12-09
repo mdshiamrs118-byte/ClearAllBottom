@@ -11,6 +11,13 @@ public final class Prefs {
     public static final int STYLE_STACK = 1;
     public static final int STYLE_COVERFLOW = 2;
     public static final int STYLE_IPHONE = 3;
+    /** Newer layouts (see Layouts.java). STYLE_STACK is kept as "Stack (old)". */
+    public static final int STYLE_LIST = 4;
+    public static final int STYLE_GRID = 5;
+    public static final int STYLE_DECK = 6;      // shown as "Stack"
+    public static final int STYLE_TILT = 7;
+    public static final int STYLE_VLIST = 8;
+    public static final int STYLE_SLIM = 9;
 
     public static final String K_STYLE = "style";
     public static final String K_WIDTH = "width_pct";
@@ -57,6 +64,7 @@ public final class Prefs {
     public static final String K_RAM_SWAP = "ram_swap";
     public static final String K_PIN = "pin_clear_all";
     public static final String K_CLEAR_BOTTOM = "clear_bottom_dp";
+    public static final String K_GAP = "gap_pct";
 
     public static final int D_STYLE = STYLE_STACK;
     public static final int D_WIDTH = 100;
@@ -99,6 +107,7 @@ public final class Prefs {
     public static final boolean D_RAM_SWAP = false;
     public static final boolean D_PIN = true;
     public static final int D_CLEAR_BOTTOM = 72;
+    public static final int D_GAP = 100;       // % of the style's recommended gap between cards
 
     /** Keys that belong to the app itself, not to a look: never saved in / changed by presets. */
     public static boolean isGlobalKey(String k) {

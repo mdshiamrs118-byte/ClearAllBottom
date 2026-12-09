@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">Recents Styler</string>
-    <string name="xposed_desc">Restyle the Recents screen: stack, cover flow, iPhone style, card size and corners, Clear all button</string>
+    <string name="xposed_desc">Restyle the Recents screen: list, grid, stacks, vertical and slim lists, cover flow, iPhone style, card size and corners, Clear all button</string>
 </resources>

@@ -9,6 +9,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.Outline;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -128,6 +129,12 @@ public class Hook implements IXposedHookLoadPackage {
     /** Per card: {time it last became visible, was visible last frame (0/1)}. */
     private static final WeakHashMap<View, long[]> ANIM = new WeakHashMap<>();
     private static volatile int clearBottomDp = Prefs.D_CLEAR_BOTTOM;
+    private static volatile int gapPct = Prefs.D_GAP;
+    /** Newer styles: where each card was last put {dx, dy, cardCount}, to glide after removals. */
+    private static final WeakHashMap<View, float[]> LASTV = new WeakHashMap<>();
+    /** Cards whose clip bounds we set (Vertical / Slim list). */
+    private static final Set<View> CLIPPED =
+            Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
 
     private static XSharedPreferences xp;
     private static long lastCheck;
@@ -211,6 +218,7 @@ public class Hook implements IXposedHookLoadPackage {
         ramSwap = xp.getBoolean(Prefs.K_RAM_SWAP, Prefs.D_RAM_SWAP);
         cfgVersion++;
         clearBottomDp = xp.getInt(Prefs.K_CLEAR_BOTTOM, Prefs.D_CLEAR_BOTTOM);
+        gapPct = xp.getInt(Prefs.K_GAP, Prefs.D_GAP);
     }
 
     // ---------------- state ----------------
@@ -412,7 +420,14 @@ public class Hook implements IXposedHookLoadPackage {
 
             if (applyTransforms) debugDismiss(rv, cards, step, rvCenter, density);
 
+            final boolean newStyle = Layouts.isLayoutStyle(st);
+            if (newStyle) {
+                layoutNewStyle(rv, cards, step, rvCenter, density, applyTransforms, key, now);
+            }
+
             for (View c : cards) {
+                if (newStyle) continue;
+                if (CLIPPED.remove(c)) c.setClipBounds(null);
                 float layoutCenter = c.getLeft() + c.getWidth() / 2f;
                 float tLayout = (layoutCenter - rv.getScrollX() - rvCenter) / step;
                 // Include the launcher's own horizontal translation (e.g. the gap-closing
@@ -499,7 +514,7 @@ public class Hook implements IXposedHookLoadPackage {
                 }
                 float txAbs = visual - tLayout * step; // absolute translation to reach 'visual'
                 applyCard(c, scale * curX * squeeze, scale * curY, txAbs + glideOffset(c, now), dy + yOff,
-                        alpha, rot, density);
+                        alpha, rot, 0f, density);
                 applyRadius(c, density);
             }
         }
@@ -587,6 +602,136 @@ public class Hook implements IXposedHookLoadPackage {
         float inv = 1f - x;
         animating = true;
         return g[0] * inv * inv * inv; // ease-out cubic
+    }
+
+
+    /** Vertical part of the glide (new styles); call before glideOffset, which may end it. */
+    private static float glideOffsetY(View c, long now) {
+        float[] g = GLIDE.get(c);
+        if (g == null || g.length < 3) return 0f;
+        float x = (now - (long) g[1]) / (float) GLIDE_MS;
+        if (x >= 1f) return 0f;
+        x = Math.max(0f, x);
+        float inv = 1f - x;
+        animating = true;
+        return g[2] * inv * inv * inv;
+    }
+
+    /** Size progress 0..1 for the stock-to-custom size transition of one card. */
+    private static float sizeProgress(View c, long now) {
+        if (!transOn) return 1f;
+        boolean vis = c.getVisibility() == View.VISIBLE && baseAlpha(c) > 0.02f;
+        long[] an = ANIM.get(c);
+        if (an == null) {
+            an = new long[]{0L, vis ? 1L : 0L};
+            ANIM.put(c, an);
+        }
+        if (vis && an[1] == 0L) an[0] = now;
+        an[1] = vis ? 1L : 0L;
+        long start = Math.max(an[0], rvShownAt);
+        if (start > 0L) {
+            float xx = (now - start) / (float) Math.max(60, transMs);
+            if (xx < 1f) {
+                xx = Math.max(0f, xx);
+                animating = true;
+                return 1f - (1f - xx) * (1f - xx);
+            }
+        }
+        return 1f;
+    }
+
+    private static void setClip(View c, float top, float bottom) {
+        if (Float.isNaN(bottom)) {
+            if (CLIPPED.remove(c)) c.setClipBounds(null);
+            return;
+        }
+        int pad = Math.round(24 * c.getResources().getDisplayMetrics().density);
+        c.setClipBounds(new Rect(-pad, Math.round(top), c.getWidth() + pad, Math.round(bottom)));
+        CLIPPED.add(c);
+    }
+
+    /**
+     * Places the cards for the newer styles (List, Grid, Stack, Tilt stack, Vertical list, Slim
+     * list). The launcher's own sliding-to-fill-the-gap translation is ignored on purpose: the
+     * cards stay put while one is dragged away, then glide to their new spots once it is gone.
+     */
+    private static void layoutNewStyle(ViewGroup rv, List<View> cards, float step, float rvCenter,
+                                       float density, boolean apply,
+                                       IdentityHashMap<View, Float> key, long now) {
+        final int n = cards.size();
+        List<View> byPos = new ArrayList<>(cards);
+        Collections.sort(byPos, new Comparator<View>() {
+            @Override
+            public int compare(View a, View b) {
+                return Integer.compare(a.getLeft(), b.getLeft());
+            }
+        });
+        IdentityHashMap<View, Integer> rank = new IdentityHashMap<>();
+        for (int i = 0; i < n; i++) rank.put(byPos.get(i), i);
+
+        float u = 0f, best = Float.MAX_VALUE;
+        for (View c : cards) {
+            float tl = (c.getLeft() + c.getWidth() / 2f - rv.getScrollX() - rvCenter) / step;
+            if (Math.abs(tl) < best) {
+                best = Math.abs(tl);
+                u = rank.get(c) - tl;
+            }
+        }
+
+        Layouts.Params p = new Layouts.Params();
+        p.spacing = spacingPct / 100f;
+        p.shrink = shrinkPct / 100f;
+        p.fade = fadePct / 100f;
+        p.tilt = tiltDeg;
+        p.gap = gapPct;
+        p.depth = depth;
+        p.invert = invertTilt;
+        p.flat = flatTilt;
+        float sizeX = widthPct / 100f, sizeY = heightPct / 100f;
+        float yOff = yOffDp * density;
+
+        for (View c : cards) {
+            float tLayout = (c.getLeft() + c.getWidth() / 2f - rv.getScrollX() - rvCenter) / step;
+            View th = findThumb(c);
+            float thumbTop = th != null ? th.getTop() : 0f;
+            float thumbH = th != null && th.getHeight() > 0 ? th.getHeight() : c.getHeight();
+            float pr = apply ? sizeProgress(c, now) : 1f;
+            float curX = 1f + (sizeX - 1f) * pr;
+            float curY = 1f + (sizeY - 1f) * pr;
+            Layouts.Out o = Layouts.compute(style, p, curX, curY, rv.getWidth(), rv.getHeight(),
+                    c.getWidth(), c.getHeight(), step, tLayout, rank.get(c), n, u, density,
+                    thumbTop, thumbH);
+            key.put(c, o.z);
+            if (!apply) continue;
+            if (!o.visible) {
+                skipped.add(c);
+                LASTV.remove(c);
+                continue;
+            }
+            skipped.remove(c);
+
+            float dyT = o.dy + yOff;
+            float[] last = LASTV.get(c);
+            if (last == null) {
+                LASTV.put(c, new float[]{o.dx, dyT, n});
+            } else {
+                float dist = (float) Math.hypot(last[0] - o.dx, last[1] - dyT);
+                boolean jump = dist > 0.6f * step
+                        || ((int) last[2] != n && dist > 4f * density);
+                if (jump && !GLIDE.containsKey(c)) {
+                    GLIDE.put(c, new float[]{last[0] - o.dx, now, last[1] - dyT});
+                }
+                last[0] = o.dx;
+                last[1] = dyT;
+                last[2] = n;
+            }
+            float gy = glideOffsetY(c, now);
+            float gx = glideOffset(c, now);
+            applyCard(c, o.sx, o.sy, o.dx - tLayout * step + gx, dyT + gy, o.alpha, o.rotY,
+                    o.rotZ, density);
+            applyRadius(c, density);
+            setClip(c, o.clipTop, o.clipBottom);
+        }
     }
 
     /** The launcher's own alpha for a card, ignoring what we wrote. */
@@ -678,7 +823,7 @@ public class Hook implements IXposedHookLoadPackage {
 
     /** Sets scale/translation/alpha as (launcher's own value) combined with our effect. */
     private static void applyCard(View v, float sx, float sy, float dx, float dy,
-                                  float alpha, float rot, float density) {
+                                  float alpha, float rot, float rotZ, float density) {
         float[] s = STATE.get(v);
         if (s == null) {
             s = new float[10];
@@ -702,10 +847,13 @@ public class Hook implements IXposedHookLoadPackage {
             v.setCameraDistance(density * 6000f);
             // Render 3D-tilted cards through an offscreen layer so their content isn't lost.
             if (LAYERED.add(v)) v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        } else if (rotZ != 0f) {
+            if (LAYERED.add(v)) v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         } else if (LAYERED.remove(v)) {
             v.setLayerType(View.LAYER_TYPE_NONE, null);
         }
         if (v.getRotationY() != rot) v.setRotationY(rot);
+        if (v.getRotation() != rotZ) v.setRotation(rotZ);
 
         s[0] = v.getScaleX();        s[1] = bSX;
         s[2] = v.getScaleY();        s[3] = bSY;
@@ -727,13 +875,16 @@ public class Hook implements IXposedHookLoadPackage {
                 if (v.getTranslationY() == s[6]) v.setTranslationY(s[7]);
                 if (v.getAlpha() == s[8]) v.setAlpha(s[9]);
                 v.setRotationY(0f);
+                v.setRotation(0f);
             }
+            if (CLIPPED.remove(v)) v.setClipBounds(null);
             if (LAYERED.remove(v)) v.setLayerType(View.LAYER_TYPE_NONE, null);
             View th = findThumb(v);
             if (th != null) restoreRadius(th);
         }
         STATE.clear();
         skipped.clear();
+        LASTV.clear();
     }
 
     // ---------------- corner roundness ----------------
@@ -844,6 +995,8 @@ public class Hook implements IXposedHookLoadPackage {
                 if (m.invert(inv)) inv.mapPoints(pt);
             }
             if (pt[0] >= 0 && pt[0] <= c.getWidth() && pt[1] >= 0 && pt[1] <= c.getHeight()) {
+                Rect cb = c.getClipBounds();
+                if (cb != null && (pt[1] < cb.top || pt[1] > cb.bottom)) continue;
                 return c;
             }
         }
@@ -1034,6 +1187,7 @@ public class Hook implements IXposedHookLoadPackage {
                             && rv.getAlpha() > 0f && rv.isShown();
                     if (shown && !lastShown) rvShownAt = SystemClock.uptimeMillis();
                     if (!shown && lastShown) RecentsPopup.dismiss();
+                    if (!shown || !lastShown) LASTV.clear();
                     lastShown = shown;
                     syncRam(rv, shown);
                     if (glidePending && shown) prepareGlide(rv);
@@ -1536,6 +1690,9 @@ public class Hook implements IXposedHookLoadPackage {
                 c.setScaleX(1f);
                 c.setScaleY(1f);
                 c.setRotationY(0f);
+                c.setRotation(0f);
+                if (CLIPPED.remove(c)) c.setClipBounds(null);
+                LASTV.remove(c);
                 if (LAYERED.remove(c)) c.setLayerType(View.LAYER_TYPE_NONE, null);
                 STATE.remove(c);
                 ANIM.remove(c);
@@ -1589,9 +1746,10 @@ public class Hook implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 XposedBridge.log(TAG + "snap: " + t);
             }
-            if (style == Prefs.STYLE_ORIGINAL) {
+            if (style == Prefs.STYLE_ORIGINAL || Layouts.isLayoutStyle(style)) {
+                // stock layout has no style code; the newer styles glide by themselves
                 GLIDE_OLD.clear();
-                return; // stock layout: no glide (the style code isn't active)
+                return;
             }
             buildOrder(rv, true); // positions with the new layout, no glide yet
             long now = SystemClock.uptimeMillis();

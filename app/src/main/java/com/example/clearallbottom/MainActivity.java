@@ -77,12 +77,24 @@ public class MainActivity extends Activity {
     private static final int WARN = 0xFFFFB74D;
 
     private static final String[] TABS = {"Style", "Cards", "Button", "Root", "RAM", "Presets"};
-    private static final String[] STYLE_NAMES = {"Original", "Stack", "Cover flow", "iPhone style"};
+    /** Indexed by style id (see Prefs.STYLE_*). */
+    private static final String[] STYLE_NAMES = {"Original", "Stack (old)", "Cover flow",
+            "iPhone style", "List", "Grid", "Stack", "Tilt stack", "Vertical list", "Slim list"};
     private static final String[] STYLE_DESC = {
-            "The launcher's stock Recents",
+            "The launcher's stock Recents, not customizable",
             "Cards pile up behind each other",
             "Tilted 3D cards on both sides",
-            "Pile on the left, swipe away to the right"};
+            "Pile on the left, swipe away to the right",
+            "Stock-like row of cards you can fully customize",
+            "Four cards per page, swipe for more",
+            "Overlapping deck, older apps peek out behind",
+            "Deck with an angled 3D fan",
+            "Cards stacked top to bottom, newest at the bottom",
+            "Compact strips with app icon and name"};
+    /** Order the tiles are shown in (style ids). */
+    private static final int[] STYLE_ORDER = {Prefs.STYLE_ORIGINAL, Prefs.STYLE_LIST,
+            Prefs.STYLE_GRID, Prefs.STYLE_DECK, Prefs.STYLE_TILT, Prefs.STYLE_VLIST,
+            Prefs.STYLE_SLIM, Prefs.STYLE_STACK, Prefs.STYLE_COVERFLOW, Prefs.STYLE_IPHONE};
 
     private SharedPreferences sp;
     private SharedPreferences meta;
@@ -99,7 +111,8 @@ public class MainActivity extends Activity {
     private final List<String> presetNames = new ArrayList<>();
     private static final int REQ_EXPORT = 41;
     private static final int REQ_IMPORT = 42;
-    private static final String[] BUILTIN = {"Stock", "Stack", "Cover flow", "iPhone style"};
+    private static final String[] BUILTIN = {"Stock", "Stack (old)", "Cover flow", "iPhone style",
+            "List", "Grid", "Stack", "Tilt stack", "Vertical list", "Slim list"};
     private SharedPreferences.OnSharedPreferenceChangeListener prefListener;
 
     @SuppressWarnings({"deprecation", "WorldReadableFiles"})
@@ -375,10 +388,10 @@ public class MainActivity extends Activity {
         LinearLayout c = newCard();
         cardTitle(c, "Recents style");
         int current = sp.getInt(Prefs.K_STYLE, Prefs.D_STYLE);
-        for (int row = 0; row < 2; row++) {
+        for (int row = 0; row < STYLE_ORDER.length / 2; row++) {
             LinearLayout r = new LinearLayout(this);
             for (int col = 0; col < 2; col++) {
-                final int idx = row * 2 + col;
+                final int idx = STYLE_ORDER[row * 2 + col];
                 LinearLayout tile = new LinearLayout(this);
                 tile.setOrientation(LinearLayout.VERTICAL);
                 tile.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -419,7 +432,7 @@ public class MainActivity extends Activity {
             View t = styleTiles.get(i);
             GradientDrawable g = new GradientDrawable();
             g.setCornerRadius(dp(16));
-            if (i == selected) {
+            if (STYLE_ORDER[i] == selected) {
                 g.setColor(0xFF1F4A3F);
                 g.setStroke(dp(2), ACCENT);
             } else {
@@ -447,15 +460,21 @@ public class MainActivity extends Activity {
 
         c = newCard();
         cardTitle(c, "Stack layout");
-        note(c, "Not used by the Original style.");
+        note(c, "Not used by the Original style. Width, height and corners apply to every style.");
         slider(c, Prefs.K_SPACING, "Spacing between cards", 0, 100, Prefs.D_SPACING, "%", null);
         slider(c, Prefs.K_SHRINK, "Back cards shrink", 0, 25, Prefs.D_SHRINK, "% per step", null);
         slider(c, Prefs.K_FADE, "Back cards fade", 0, 50, Prefs.D_FADE, "% per step", null);
         slider(c, Prefs.K_DEPTH, "Cards visible each side", 1, 6, Prefs.D_DEPTH, "", null);
-        slider(c, Prefs.K_LIFT, "Lift of back cards (Stack)", 0, 40, Prefs.D_LIFT, " dp", null);
+        slider(c, Prefs.K_LIFT, "Lift of back cards (Stack old)", 0, 40, Prefs.D_LIFT, " dp", null);
 
         c = newCard();
-        cardTitle(c, "Cover flow tilt");
+        cardTitle(c, "List, grid and strips");
+        note(c, "For List, Grid, Stack, Tilt stack, Vertical list and Slim list. "
+                + "100% is the recommended gap for each style.");
+        slider(c, Prefs.K_GAP, "Gap between cards", 0, 250, Prefs.D_GAP, "%", null);
+
+        c = newCard();
+        cardTitle(c, "Cover flow / Tilt stack tilt");
         slider(c, Prefs.K_TILT, "Tilt angle", 0, 80, Prefs.D_TILT, "\u00B0", null);
         toggle(c, Prefs.K_INVERT, "Invert tilt direction", null, Prefs.D_INVERT);
         toggle(c, Prefs.K_FLAT, "Flat tilt, no 3D",
@@ -1041,8 +1060,20 @@ public class MainActivity extends Activity {
         JSONObject o = new JSONObject();
         if ("Stock".equals(name)) {
             o.put(Prefs.K_STYLE, Prefs.STYLE_ORIGINAL);
-        } else if ("Stack".equals(name)) {
+        } else if ("Stack (old)".equals(name)) {
             o.put(Prefs.K_STYLE, Prefs.STYLE_STACK);
+        } else if ("List".equals(name)) {
+            o.put(Prefs.K_STYLE, Prefs.STYLE_LIST);
+        } else if ("Grid".equals(name)) {
+            o.put(Prefs.K_STYLE, Prefs.STYLE_GRID);
+        } else if ("Stack".equals(name)) {
+            o.put(Prefs.K_STYLE, Prefs.STYLE_DECK);
+        } else if ("Tilt stack".equals(name)) {
+            o.put(Prefs.K_STYLE, Prefs.STYLE_TILT);
+        } else if ("Vertical list".equals(name)) {
+            o.put(Prefs.K_STYLE, Prefs.STYLE_VLIST);
+        } else if ("Slim list".equals(name)) {
+            o.put(Prefs.K_STYLE, Prefs.STYLE_SLIM);
         } else if ("Cover flow".equals(name)) {
             o.put(Prefs.K_STYLE, Prefs.STYLE_COVERFLOW);
             o.put(Prefs.K_SPACING, 40);

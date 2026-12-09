@@ -204,6 +204,11 @@ public class RecentsPreview extends View {
         float maxDepth = depth + 0.6f;
 
         final int n = NAMES.length; // sample cards, swipe to browse them
+        if (Layouts.isLayoutStyle(style)) {
+            drawLayoutCards(canvas, style, n, cardW, cardH, cx, cy, step, sizeX, sizeY, radiusDp,
+                    yOff, spacing, shrink, fade, tilt, depth, invert, flat);
+            return;
+        }
         final float[] tArr = new float[n];
         List<Integer> order = new ArrayList<>();
         final float[] key = new float[n];
@@ -290,6 +295,60 @@ public class RecentsPreview extends View {
             // corner radius is in screen dp, so undo the card scale to keep it constant
             drawCard(canvas, cardW, cardH, rad / Math.max(0.1f, Math.min(sx, sy)),
                     idx, alpha);
+            canvas.restore();
+        }
+    }
+
+    /** The newer styles, through the same Layouts math the launcher hook uses. */
+    private void drawLayoutCards(Canvas canvas, int style, int n, float cardW, float cardH,
+                                 float cx, float cy, float step, float sizeX, float sizeY,
+                                 int radiusDp, float yOff, float spacing, float shrink, float fade,
+                                 int tilt, int depth, boolean invert, boolean flat) {
+        Layouts.Params lp = new Layouts.Params();
+        lp.spacing = spacing;
+        lp.shrink = shrink;
+        lp.fade = fade;
+        lp.tilt = tilt;
+        lp.gap = i(Prefs.K_GAP, Prefs.D_GAP);
+        lp.depth = depth;
+        lp.invert = invert;
+        lp.flat = flat;
+        final float headerH = 54 * d;
+        final Layouts.Out[] outs = new Layouts.Out[n];
+        List<Integer> order = new ArrayList<>();
+        for (int idx = 0; idx < n; idx++) {
+            outs[idx] = Layouts.compute(style, lp, sizeX, sizeY, screenW, screenH, cardW, cardH,
+                    step, idx - scroll, idx, n, scroll, d, headerH, cardH - headerH);
+            if (outs[idx].visible && outs[idx].alpha > 0.01f) order.add(idx);
+        }
+        Collections.sort(order, new Comparator<Integer>() {
+            @Override
+            public int compare(Integer a, Integer b2) {
+                int c = Float.compare(outs[a].z, outs[b2].z);
+                return c != 0 ? c : Integer.compare(b2, a);
+            }
+        });
+        for (int idx : order) {
+            Layouts.Out o = outs[idx];
+            float rad = (radiusDp > 0 ? radiusDp : 16) * d;
+            canvas.save();
+            canvas.translate(cx + o.dx, cy + o.dy + yOff);
+            if (o.rotZ != 0f) canvas.rotate(o.rotZ);
+            if (o.rotY != 0f) {
+                camera.save();
+                camera.setLocation(0f, 0f, -(cardW * 8f) / 72f);
+                camera.rotateY(o.rotY);
+                camera.getMatrix(m);
+                camera.restore();
+                canvas.concat(m);
+            }
+            canvas.scale(o.sx, o.sy);
+            if (!Float.isNaN(o.clipBottom)) {
+                canvas.clipRect(-cardW / 2f - 24 * d, o.clipTop - cardH / 2f,
+                        cardW / 2f + 24 * d, o.clipBottom - cardH / 2f);
+            }
+            drawCard(canvas, cardW, cardH, rad / Math.max(0.1f, Math.min(o.sx, o.sy)), idx,
+                    o.alpha);
             canvas.restore();
         }
     }
