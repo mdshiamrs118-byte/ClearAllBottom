@@ -120,6 +120,9 @@ public class Hook implements IXposedHookLoadPackage {
     private static boolean lastShown = false;
     private static boolean animating = false;
     private static View downIconCard;
+    /** Menu button (the 3 dots) or header area under the finger when the touch started. */
+    private static View downMenu;
+    private static boolean downHeader;
     /** Per card: {time it last became visible, was visible last frame (0/1)}. */
     private static final WeakHashMap<View, long[]> ANIM = new WeakHashMap<>();
     private static volatile int clearBottomDp = Prefs.D_CLEAR_BOTTOM;
@@ -781,7 +784,11 @@ public class Hook implements IXposedHookLoadPackage {
                             tapMoved = false;
                             tapActive = true;
                             downIconCard = iconPopup ? iconTargetAt(rv, downX, downY) : null;
+                            downMenu = downIconCard == null ? menuTargetAt(rv, downX, downY) : null;
+                            downHeader = downIconCard == null && downMenu == null
+                                    && headerAt(rv, downX, downY);
                             downTarget = downIconCard != null ? downIconCard
+                                    : (downMenu != null || downHeader) ? null
                                     : cardAt(rv, downX, downY);
                         } else if (tapActive) {
                             if (action == MotionEvent.ACTION_MOVE) {
@@ -794,23 +801,32 @@ public class Hook implements IXposedHookLoadPackage {
                                 tapActive = false;
                             } else if (action == MotionEvent.ACTION_UP) {
                                 tapActive = false;
-                                if (!tapMoved) {
+                                if (!tapMoved && !downHeader) {
                                     // A tap: stock code must not decide what it hit.
                                     MotionEvent cancel = MotionEvent.obtain(ev);
                                     cancel.setAction(MotionEvent.ACTION_CANCEL);
                                     param.args[0] = cancel;
                                     View iconCard = downIconCard;
                                     View target = downTarget;
+                                    View menu = downMenu;
                                     View upTarget = cardAt(rv, ev.getX(), ev.getY());
                                     if (iconCard != null
                                             && iconTargetAt(rv, ev.getX(), ev.getY()) == iconCard) {
                                         param.setObjectExtra("tapIcon", iconCard);
+                                    } else if (menu != null) {
+                                        // the card's own menu button (3 dots): click it directly
+                                        if (menuTargetAt(rv, ev.getX(), ev.getY()) == menu) {
+                                            param.setObjectExtra("tapMenu", menu);
+                                        }
                                     } else if (target != null && upTarget == target) {
                                         param.setObjectExtra("tapCard", target);
                                     } else if (target == null && upTarget == null && tapHome) {
                                         param.setObjectExtra("tapHome", Boolean.TRUE);
                                     }
                                 }
+                                // header taps (!tapMoved && downHeader) go to the launcher untouched
+                                downMenu = null;
+                                downHeader = false;
                                 downTarget = null;
                             }
                         }
@@ -824,6 +840,8 @@ public class Hook implements IXposedHookLoadPackage {
                     try {
                         Object card = param.getObjectExtra("tapCard");
                         if (card instanceof View) ((View) card).performClick();
+                        Object mn = param.getObjectExtra("tapMenu");
+                        if (mn instanceof View) ((View) mn).performClick();
                         Object ic = param.getObjectExtra("tapIcon");
                         if (ic instanceof View) {
                             openIconPopup((ViewGroup) param.thisObject, (View) ic);
@@ -1000,6 +1018,77 @@ public class Hook implements IXposedHookLoadPackage {
             }
         }
         return null;
+    }
+
+    /** Clickable child inside a card (e.g. the 3-dot menu button) under (x, y), even if it
+     *  sticks out of the card's own bounds. The app icon is handled separately. */
+    private static View menuTargetAt(ViewGroup rv, float x, float y) {
+        List<View> order = buildOrder(rv, false);
+        float pad = 8 * rv.getResources().getDisplayMetrics().density;
+        for (int i = order.size() - 1; i >= 0; i--) {
+            View c = order.get(i);
+            if (!c.getClass().getName().endsWith("TaskView") || !(c instanceof ViewGroup)) continue;
+            if (c.getVisibility() != View.VISIBLE || skipped.contains(c)) continue;
+            float[] pt = {x + rv.getScrollX() - c.getLeft(), y + rv.getScrollY() - c.getTop()};
+            Matrix m = c.getMatrix();
+            if (!m.isIdentity()) {
+                Matrix inv = new Matrix();
+                if (m.invert(inv)) inv.mapPoints(pt);
+            }
+            View hit = clickableAt((ViewGroup) c, pt[0], pt[1], pad, iconOf(c));
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private static View clickableAt(ViewGroup parent, float px, float py, float pad, View icon) {
+        for (int i = parent.getChildCount() - 1; i >= 0; i--) {
+            View ch = parent.getChildAt(i);
+            if (ch == icon || ch.getVisibility() != View.VISIBLE || ch.getAlpha() < 0.05f) continue;
+            float[] pt = {px + parent.getScrollX() - ch.getLeft(),
+                    py + parent.getScrollY() - ch.getTop()};
+            Matrix m = ch.getMatrix();
+            if (!m.isIdentity()) {
+                Matrix inv = new Matrix();
+                if (m.invert(inv)) inv.mapPoints(pt);
+            }
+            if (pt[0] < -pad || pt[0] > ch.getWidth() + pad
+                    || pt[1] < -pad || pt[1] > ch.getHeight() + pad) continue;
+            if (ch instanceof ViewGroup) {
+                View in = clickableAt((ViewGroup) ch, pt[0], pt[1], pad, icon);
+                if (in != null) return in;
+            }
+            String name = ch.getClass().getName();
+            if (ch.isClickable() && !name.contains("Thumbnail") && !name.endsWith("TaskView")) {
+                return ch;
+            }
+        }
+        return null;
+    }
+
+    /** True if (x, y) is in the strip above a card's thumbnail (title / icon row). */
+    private static boolean headerAt(ViewGroup rv, float x, float y) {
+        List<View> order = buildOrder(rv, false);
+        float d = rv.getResources().getDisplayMetrics().density;
+        for (int i = order.size() - 1; i >= 0; i--) {
+            View c = order.get(i);
+            if (!c.getClass().getName().endsWith("TaskView")) continue;
+            if (c.getVisibility() != View.VISIBLE || skipped.contains(c)) continue;
+            View th = findThumb(c);
+            if (th == null) continue;
+            float[] pt = {x + rv.getScrollX() - c.getLeft(), y + rv.getScrollY() - c.getTop()};
+            Matrix m = c.getMatrix();
+            if (!m.isIdentity()) {
+                Matrix inv = new Matrix();
+                if (m.invert(inv)) inv.mapPoints(pt);
+            }
+            float thumbTop = th.getTop();
+            if (pt[0] >= 0 && pt[0] <= c.getWidth()
+                    && pt[1] >= Math.min(0f, thumbTop) - 64 * d && pt[1] < Math.max(0f, thumbTop)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void openIconPopup(ViewGroup rv, View card) {
