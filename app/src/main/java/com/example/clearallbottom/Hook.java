@@ -278,19 +278,19 @@ public class Hook implements IXposedHookLoadPackage {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     View b = (View) param.thisObject;
-                    if (b.getParent() instanceof ViewGroup) {
+                    if (!b.getClass().getName().endsWith("ClearAllButton")) return;
+                    if (b.getParent() instanceof ViewGroup
+                            && isRecentsView(b.getParent().getClass())) {
                         place((ViewGroup) b.getParent(), b);
                     }
                 }
             };
-            hookChain(clearAll, "onLayout", buttonFix);
-            hookChain(clearAll, "onRecentsViewScroll", buttonFix);
-            hookChain(clearAll, "onPageScroll", buttonFix);
-            hookChain(clearAll, "updateAlpha", buttonFix);
-            hookChain(clearAll, "setContentAlpha", buttonFix);
-            hookChain(clearAll, "setVisibilityAlpha", buttonFix);
-            hookChain(clearAll, "setTranslationX", buttonFix);
-            hookChain(clearAll, "setTranslationY", buttonFix);
+            hookLauncherChain(clearAll, "onLayout", buttonFix);
+            hookLauncherChain(clearAll, "onRecentsViewScroll", buttonFix);
+            hookLauncherChain(clearAll, "onPageScroll", buttonFix);
+            hookLauncherChain(clearAll, "updateAlpha", buttonFix);
+            hookLauncherChain(clearAll, "setContentAlpha", buttonFix);
+            hookLauncherChain(clearAll, "setVisibilityAlpha", buttonFix);
         }
     }
 
@@ -1483,6 +1483,21 @@ public class Hook implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * Like hookChain, but stops at the first framework class (android.*, java.*), so hooks
+     * never land on TextView / Button / FrameLayout, which every view in the launcher uses.
+     */
+    private static void hookLauncherChain(Class<?> clazz, String name, XC_MethodHook hook) {
+        for (Class<?> c = clazz; c != null && !c.getName().startsWith("android.")
+                && !c.getName().startsWith("java."); c = c.getSuperclass()) {
+            try {
+                XposedBridge.hookAllMethods(c, name, hook);
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "hook failed " + c.getName() + "." + name + ": " + t);
+            }
+        }
+    }
+
     private static boolean isRecentsView(Class<?> c) {
         for (; c != null; c = c.getSuperclass()) {
             if (c.getName().equals(RV)) return true;
@@ -1513,6 +1528,7 @@ public class Hook implements IXposedHookLoadPackage {
 
     private static void place(ViewGroup rv, View button) {
         if (placing || sizing) return;
+        if (!button.getClass().getName().endsWith("ClearAllButton")) return;
         styleButton(button);
         enforceSize(button);
         if (!pinClear) {
