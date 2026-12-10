@@ -190,11 +190,19 @@ public class RecentsPreview extends View {
         float spacing = i(Prefs.K_SPACING, Prefs.D_SPACING) / 100f;
         float shrink = i(Prefs.K_SHRINK, Prefs.D_SHRINK) / 100f;
         float fade = i(Prefs.K_FADE, Prefs.D_FADE) / 100f;
-        int tilt = i(Prefs.K_TILT, Prefs.D_TILT);
         int depth = i(Prefs.K_DEPTH, Prefs.D_DEPTH);
-        float lift = i(Prefs.K_LIFT, Prefs.D_LIFT) * d;
-        boolean invert = b(Prefs.K_INVERT, Prefs.D_INVERT);
-        boolean flat = b(Prefs.K_FLAT, Prefs.D_FLAT);
+        final Layouts.Params lp = new Layouts.Params();
+        lp.spacing = spacing;
+        lp.shrink = shrink;
+        lp.fade = fade;
+        lp.gap = i(Prefs.K_GAP, Prefs.D_GAP);
+        lp.depth = depth;
+        lp.tilt = i(Prefs.K_TILT, Prefs.defTilt(style)) * (b(Prefs.K_INVERT, false) ? -1 : 1);
+        lp.tiltV = i(Prefs.K_TILT_V, Prefs.D_TILT_V);
+        lp.rot = i(Prefs.K_ROT, Prefs.defRot(style));
+        lp.rotPos = i(Prefs.K_ROT_POS, Prefs.D_ROT_POS);
+        lp.lift = i(Prefs.K_LIFT, Prefs.defLift(style)) * d;
+        lp.flat = b(Prefs.K_FLAT, Prefs.D_FLAT);
 
         float cardW = screenW * 0.69f;
         float cardH = screenH * 0.66f;
@@ -205,8 +213,8 @@ public class RecentsPreview extends View {
 
         final int n = NAMES.length; // sample cards, swipe to browse them
         if (Layouts.isLayoutStyle(style)) {
-            drawLayoutCards(canvas, style, n, cardW, cardH, cx, cy, step, sizeX, sizeY, radiusDp,
-                    yOff, spacing, shrink, fade, tilt, depth, invert, flat);
+            drawLayoutCards(canvas, style, lp, n, cardW, cardH, cx, cy, step, sizeX, sizeY,
+                    radiusDp, yOff);
             return;
         }
         final float[] tArr = new float[n];
@@ -246,18 +254,12 @@ public class RecentsPreview extends View {
                 case Prefs.STYLE_STACK:
                     scale = Math.max(0.5f, 1f - shrink * tt);
                     visual = s * step * spacing * eff;
-                    dy = -lift * Math.min(tt, 3f);
                     alpha = Math.max(0f, 1f - fade * tt);
                     break;
                 case Prefs.STYLE_COVERFLOW:
                     scale = Math.max(0.5f, 1f - shrink * tt);
                     visual = s * step * spacing * eff;
                     alpha = Math.max(0f, 1f - fade * tt);
-                    rot = (invert ? 1f : -1f) * s * tilt * Math.min(tt, 1f);
-                    if (flat) {
-                        squeeze = (float) Math.cos(Math.toRadians(Math.abs(rot)));
-                        rot = 0f;
-                    }
                     break;
                 case Prefs.STYLE_IPHONE:
                     if (t < 0f) {
@@ -275,6 +277,19 @@ public class RecentsPreview extends View {
             }
             if (alpha <= 0.01f) continue;
 
+            float pivot = 0f, rotX = 0f, rotZ = 0f;
+            if (style != Prefs.STYLE_ORIGINAL) {
+                // lift, tilt and rotation work in every style
+                dy -= lp.lift * Math.min(tt, 3f);
+                Layouts.Tilt tl = Layouts.tilt(lp, false, Math.min(tt, 1f), s, scale * curX, cardW);
+                squeeze = tl.squeeze;
+                rot = tl.rotY;
+                rotX = tl.rotX;
+                rotZ = tl.rotZ;
+                pivot = tl.pivot;
+                visual += tl.ddx;
+                dy += tl.ddy;
+            }
             float sx = scale * curX * squeeze;
             float sy = scale * curY;
             float ccx = cx + visual;
@@ -283,15 +298,9 @@ public class RecentsPreview extends View {
 
             canvas.save();
             canvas.translate(ccx, ccy);
-            if (rot != 0f) {
-                camera.save();
-                camera.setLocation(0f, 0f, -(cardW * 8f) / 72f);
-                camera.rotateY(rot);
-                camera.getMatrix(m);
-                camera.restore();
-                canvas.concat(m);
-            }
+            transformAround(canvas, cardW, rotX, rot, rotZ, pivot);
             canvas.scale(sx, sy);
+            if (pivot != 0f) canvas.translate(-pivot, 0f);
             // corner radius is in screen dp, so undo the card scale to keep it constant
             drawCard(canvas, cardW, cardH, rad / Math.max(0.1f, Math.min(sx, sy)),
                     idx, alpha);
@@ -300,19 +309,9 @@ public class RecentsPreview extends View {
     }
 
     /** The newer styles, through the same Layouts math the launcher hook uses. */
-    private void drawLayoutCards(Canvas canvas, int style, int n, float cardW, float cardH,
-                                 float cx, float cy, float step, float sizeX, float sizeY,
-                                 int radiusDp, float yOff, float spacing, float shrink, float fade,
-                                 int tilt, int depth, boolean invert, boolean flat) {
-        Layouts.Params lp = new Layouts.Params();
-        lp.spacing = spacing;
-        lp.shrink = shrink;
-        lp.fade = fade;
-        lp.tilt = tilt;
-        lp.gap = i(Prefs.K_GAP, Prefs.D_GAP);
-        lp.depth = depth;
-        lp.invert = invert;
-        lp.flat = flat;
+    private void drawLayoutCards(Canvas canvas, int style, Layouts.Params lp, int n, float cardW,
+                                 float cardH, float cx, float cy, float step, float sizeX,
+                                 float sizeY, int radiusDp, float yOff) {
         final float headerH = 54 * d;
         final Layouts.Out[] outs = new Layouts.Out[n];
         List<Integer> order = new ArrayList<>();
@@ -333,16 +332,9 @@ public class RecentsPreview extends View {
             float rad = (radiusDp > 0 ? radiusDp : 16) * d;
             canvas.save();
             canvas.translate(cx + o.dx, cy + o.dy + yOff);
-            if (o.rotZ != 0f) canvas.rotate(o.rotZ);
-            if (o.rotY != 0f) {
-                camera.save();
-                camera.setLocation(0f, 0f, -(cardW * 8f) / 72f);
-                camera.rotateY(o.rotY);
-                camera.getMatrix(m);
-                camera.restore();
-                canvas.concat(m);
-            }
+            transformAround(canvas, cardW, o.rotX, o.rotY, o.rotZ, o.pivot);
             canvas.scale(o.sx, o.sy);
+            if (o.pivot != 0f) canvas.translate(-o.pivot, 0f);
             if (!Float.isNaN(o.clipBottom)) {
                 canvas.clipRect(-cardW / 2f - 24 * d, o.clipTop - cardH / 2f,
                         cardW / 2f + 24 * d, o.clipBottom - cardH / 2f);
@@ -350,6 +342,22 @@ public class RecentsPreview extends View {
             drawCard(canvas, cardW, cardH, rad / Math.max(0.1f, Math.min(o.sx, o.sy)), idx,
                     o.alpha);
             canvas.restore();
+        }
+    }
+
+    /** Rotation around a point `pivot` px to the right of the card centre (same as the launcher). */
+    private void transformAround(Canvas canvas, float cardW, float rotX, float rotY, float rotZ,
+                                 float pivot) {
+        if (pivot != 0f) canvas.translate(pivot, 0f);
+        if (rotZ != 0f) canvas.rotate(rotZ);
+        if (rotX != 0f || rotY != 0f) {
+            camera.save();
+            camera.setLocation(0f, 0f, -(cardW * 8f) / 72f);
+            if (rotX != 0f) camera.rotateX(rotX);
+            camera.rotateY(rotY);
+            camera.getMatrix(m);
+            camera.restore();
+            canvas.concat(m);
         }
     }
 

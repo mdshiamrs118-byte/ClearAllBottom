@@ -22,13 +22,58 @@ final class Layouts {
     }
 
     static final class Params {
-        float spacing, shrink, fade, tilt, gap;
+        float spacing, shrink, fade, gap;
+        /** Horizontal tilt (around the vertical axis), vertical tilt, rotation: degrees at full effect. */
+        float tilt, tiltV, rot;
+        /** Where the rotation happens horizontally, -100 (left edge) .. 100 (right edge). */
+        float rotPos;
+        /** Lift of back cards, px. */
+        float lift;
         int depth;
-        boolean invert, flat;
+        boolean flat;
+    }
+
+    static final class Tilt {
+        float rotX, rotY, rotZ, squeeze = 1f, ddx, ddy, pivot;
+    }
+
+    /**
+     * Tilt / rotation of a card, shared by every style. Positive horizontal tilt turns the cards
+     * on each side toward the middle (like cover flow), negative turns them away.
+     *
+     * @param vertical the cards run top to bottom (Vertical / Slim list), so the sides are up/down
+     * @param k        strength 0..1 (how far the card is from the focused one)
+     * @param s        side: -1 older / left or up, +1 newer / right or down
+     * @param sx       the card's horizontal scale after the style's own sizing
+     */
+    static Tilt tilt(Params p, boolean vertical, float k, float s, float sx, float w0) {
+        Tilt r = new Tilt();
+        if (vertical) {
+            r.rotX = -s * p.tiltV * k;
+            r.rotY = p.tilt * k;
+        } else {
+            r.rotY = -s * p.tilt * k;
+            r.rotX = p.tiltV * k;
+        }
+        r.rotZ = -s * p.rot * k;
+        if (p.flat && r.rotY != 0f) {
+            r.squeeze = (float) Math.cos(Math.toRadians(Math.abs(r.rotY)));
+            r.rotY = 0f;
+        }
+        r.pivot = p.rotPos / 100f * w0 / 2f;
+        if (r.pivot != 0f) {
+            // the card turns around a point away from its centre: keep its centre where it was
+            float sxe = sx * r.squeeze;
+            double z = Math.toRadians(r.rotZ);
+            float cy = r.rotY != 0f ? (float) Math.cos(Math.toRadians(r.rotY)) : 1f;
+            r.ddx = r.pivot * (1f - sxe * (float) Math.cos(z) * cy);
+            r.ddy = -r.pivot * sxe * (float) Math.sin(z);
+        }
+        return r;
     }
 
     static final class Out {
-        float sx = 1f, sy = 1f, dx, dy, alpha = 1f, rotY, rotZ, z;
+        float sx = 1f, sy = 1f, dx, dy, alpha = 1f, rotX, rotY, rotZ, pivot, z;
         boolean visible = true;
         /** Visible window in the card's own coordinates (top may be above the card). NaN = whole card. */
         float clipTop, clipBottom = Float.NaN;
@@ -76,16 +121,6 @@ final class Layouts {
                 o.dx = t < 0f ? -step * p.spacing * 0.55f * eff * gapF : t * step * 0.78f * gapF;
                 o.alpha = clamp(1f - Math.max(0f, tt - 1f) * 0.25f - p.fade * tt, 0f, 1f);
                 o.visible = tt <= maxDepth;
-                if (style == Prefs.STYLE_TILT) {
-                    float k = Math.min(tt, 3f);
-                    float rotY = (p.invert ? 1f : -1f) * s * p.tilt * 0.2f * k;
-                    o.rotZ = -s * p.tilt * 0.05f * k;
-                    if (p.flat) {
-                        o.sx *= (float) Math.cos(Math.toRadians(Math.abs(rotY)));
-                        rotY = 0f;
-                    }
-                    o.rotY = rotY;
-                }
                 break;
             }
             case Prefs.STYLE_GRID: {
@@ -137,6 +172,19 @@ final class Layouts {
             default:
                 break;
         }
+        // lift of back cards, tilt and rotation work in every style
+        if (style != Prefs.STYLE_GRID) o.dy -= p.lift * Math.min(tt, 3f);
+        boolean grid = style == Prefs.STYLE_GRID;
+        float side = grid ? Math.signum(o.dx) : s;
+        float k = grid ? 1f : Math.min(tt, 1f);
+        Tilt tl = tilt(p, usesClip(style), k, side, o.sx, w0);
+        o.sx *= tl.squeeze;
+        o.rotX = tl.rotX;
+        o.rotY = tl.rotY;
+        o.rotZ = tl.rotZ;
+        o.pivot = tl.pivot;
+        o.dx += tl.ddx;
+        o.dy += tl.ddy;
         return o;
     }
 }

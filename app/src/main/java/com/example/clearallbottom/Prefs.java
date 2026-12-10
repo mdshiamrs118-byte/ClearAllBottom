@@ -65,6 +65,9 @@ public final class Prefs {
     public static final String K_PIN = "pin_clear_all";
     public static final String K_CLEAR_BOTTOM = "clear_bottom_dp";
     public static final String K_GAP = "gap_pct";
+    public static final String K_TILT_V = "tilt_v_deg";
+    public static final String K_ROT = "rot_deg";
+    public static final String K_ROT_POS = "rot_pos_pct";
 
     public static final int D_STYLE = STYLE_STACK;
     public static final int D_WIDTH = 100;
@@ -107,7 +110,26 @@ public final class Prefs {
     public static final boolean D_RAM_SWAP = false;
     public static final boolean D_PIN = true;
     public static final int D_CLEAR_BOTTOM = 72;
+    public static final int D_TILT_V = 0;
+    public static final int D_ROT = 0;
+    public static final int D_ROT_POS = 0;
     public static final int D_GAP = 100;       // % of the style's recommended gap between cards
+
+    /**
+     * Per-style defaults for settings that only some styles use out of the box. A setting the
+     * user never touched falls back to these; every style can still be tuned freely.
+     */
+    public static int defTilt(int style) {
+        return style == STYLE_COVERFLOW ? 45 : style == STYLE_TILT ? 25 : 0;
+    }
+
+    public static int defRot(int style) {
+        return style == STYLE_TILT ? 7 : 0;
+    }
+
+    public static int defLift(int style) {
+        return style == STYLE_STACK ? D_LIFT : 0;
+    }
 
     /** Keys that belong to the app itself, not to a look: never saved in / changed by presets. */
     public static boolean isGlobalKey(String k) {

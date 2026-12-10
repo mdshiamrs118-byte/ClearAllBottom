@@ -15,6 +15,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
@@ -47,6 +48,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -155,6 +157,19 @@ public class MainActivity extends Activity {
         TextView title = text("Recents Styler", 22, TEXT, true);
         titleRow.addView(title, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView adv = text("Advanced", 12, TEXT, true);
+        adv.setPadding(dp(12), dp(6), dp(12), dp(6));
+        adv.setBackground(round(CARD, 16));
+        adv.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAdvancedDialog();
+            }
+        });
+        LinearLayout.LayoutParams advLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        advLp.rightMargin = dp(8);
+        titleRow.addView(adv, advLp);
         titleRow.addView(statusChip());
         page.addView(titleRow);
 
@@ -444,6 +459,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildCardsTab() {
+        final int curStyle = sp.getInt(Prefs.K_STYLE, Prefs.D_STYLE);
         LinearLayout card = newCard();
         cardTitle(card, "Card options");
 
@@ -467,16 +483,26 @@ public class MainActivity extends Activity {
                 + "Vertical list and Slim list; 100% is the recommended gap for each style.");
 
         c = section(card, "Stack layout", "How the cards behind the front one look");
-        note(c, "Not used by the Original style.");
+        note(c, "Not used by the Original style. Lift is used by every style except Grid.");
         slider(c, Prefs.K_SHRINK, "Back cards shrink", 0, 25, Prefs.D_SHRINK, "% per step", null);
         slider(c, Prefs.K_FADE, "Back cards fade", 0, 50, Prefs.D_FADE, "% per step", null);
         slider(c, Prefs.K_DEPTH, "Cards visible each side", 1, 6, Prefs.D_DEPTH, "", null);
-        slider(c, Prefs.K_LIFT, "Lift of back cards (Stack old)", 0, 40, Prefs.D_LIFT, " dp", null);
+        slider(c, Prefs.K_LIFT, "Lift of back cards", 0, 40, Prefs.defLift(curStyle), " dp", null);
 
-        c = section(card, "Tilt", "Cover flow and Tilt stack");
-        slider(c, Prefs.K_TILT, "Tilt angle", 0, 80, Prefs.D_TILT, "\u00B0", null);
-        toggle(c, Prefs.K_INVERT, "Invert tilt direction", null, Prefs.D_INVERT);
-        toggle(c, Prefs.K_FLAT, "Flat tilt, no 3D",
+        c = section(card, "Tilt and rotation", "3D tilt and rotation of the cards, every style");
+        note(c, "Angles go both ways: negative turns the cards the other way. "
+                + "Cards further from the middle are turned more, up to the full angle.");
+        slider(c, Prefs.K_TILT, "Horizontal tilt angle", -100, 100,
+                Prefs.defTilt(curStyle), "\u00B0", null);
+        slider(c, Prefs.K_TILT_V, "Vertical tilt angle", -100, 100, Prefs.D_TILT_V,
+                "\u00B0", null);
+        slider(c, Prefs.K_ROT, "Rotate angle", -100, 100, Prefs.defRot(curStyle), "\u00B0",
+                null);
+        slider(c, Prefs.K_ROT_POS, "Rotate position", -100, 100, Prefs.D_ROT_POS, "%",
+                "Center");
+        note(c, "Rotate position is where the rotation turns around, from the left edge of "
+                + "the card (-100) to its right edge (100).");
+        toggle(c, Prefs.K_FLAT, "Flat horizontal tilt, no 3D",
                 "Use this if the side cards look black", Prefs.D_FLAT);
     }
 
@@ -813,9 +839,30 @@ public class MainActivity extends Activity {
         return lp;
     }
 
+    /** Slider ranges as built in the app, and their labels, filled in as the tabs are built. */
+    private final Map<String, int[]> sliderRanges = new LinkedHashMap<>();
+    private final Map<String, String> sliderLabels = new LinkedHashMap<>();
+
+    private int rangeMin(String key, int def) {
+        return meta.getInt("rmin_" + key, def);
+    }
+
+    private int rangeMax(String key, int def) {
+        return meta.getInt("rmax_" + key, def);
+    }
+
     private void slider(LinearLayout card, final String key, final String label,
-                        final int min, int max, int def, final String unit,
+                        final int origMin, int origMax, int def, final String unit,
                         final String zeroLabel) {
+        sliderRanges.put(key, new int[]{origMin, origMax});
+        sliderLabels.put(key, label);
+        int lo = rangeMin(key, origMin), hi = rangeMax(key, origMax);
+        if (hi <= lo) {
+            lo = origMin;
+            hi = origMax;
+        }
+        final int min = lo;
+        int max = hi;
         divider(card);
         LinearLayout head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -856,6 +903,118 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(6);
         card.addView(sb, lp);
+    }
+
+    /** Builds every tab that has sliders once, off screen, so all of them are known. */
+    private void collectSliders() {
+        LinearLayout savedContent = content;
+        RamView savedRam = ramPreview;
+        content = new LinearLayout(this);
+        try {
+            buildCardsTab();
+            buildButtonTab();
+            buildRamTab();
+        } finally {
+            content = savedContent;
+            ramPreview = savedRam;
+        }
+    }
+
+    private void showAdvancedDialog() {
+        collectSliders();
+        final List<String> keys = new ArrayList<>(sliderRanges.keySet());
+        final EditText[] mins = new EditText[keys.size()];
+        final EditText[] maxs = new EditText[keys.size()];
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        TextView intro = text("Set the lowest and highest value of every slider. "
+                + "Values you already saved are kept.", 12, SUB, false);
+        intro.setPadding(0, 0, 0, dp(6));
+        box.addView(intro);
+        for (int i = 0; i < keys.size(); i++) {
+            String k = keys.get(i);
+            int[] o = sliderRanges.get(k);
+            box.addView(text(sliderLabels.get(k), 14, TEXT, true));
+            TextView orig = text("Default range " + o[0] + " to " + o[1], 11, SUB, false);
+            box.addView(orig);
+            LinearLayout row = new LinearLayout(this);
+            row.setPadding(0, dp(4), 0, dp(12));
+            mins[i] = rangeField("Min", rangeMin(k, o[0]));
+            maxs[i] = rangeField("Max", rangeMax(k, o[1]));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.rightMargin = dp(8);
+            row.addView(mins[i], lp);
+            row.addView(maxs[i], new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            box.addView(row);
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Advanced: slider limits")
+                .setView(sv)
+                .setPositiveButton("Save", null)
+                .setNeutralButton("Reset all", null)
+                .setNegativeButton("Cancel", null)
+                .create();
+        dlg.show();
+        final AlertDialog fd = dlg;
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SharedPreferences.Editor ed = meta.edit();
+                for (int i = 0; i < keys.size(); i++) {
+                    String k = keys.get(i);
+                    int[] o = sliderRanges.get(k);
+                    int lo, hi;
+                    try {
+                        lo = Integer.parseInt(mins[i].getText().toString().trim());
+                        hi = Integer.parseInt(maxs[i].getText().toString().trim());
+                    } catch (NumberFormatException e) {
+                        Toast.makeText(MainActivity.this, "\"" + sliderLabels.get(k)
+                                + "\": enter whole numbers", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (hi <= lo) {
+                        Toast.makeText(MainActivity.this, "\"" + sliderLabels.get(k)
+                                + "\": max must be higher than min", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (lo == o[0]) ed.remove("rmin_" + k); else ed.putInt("rmin_" + k, lo);
+                    if (hi == o[1]) ed.remove("rmax_" + k); else ed.putInt("rmax_" + k, hi);
+                }
+                ed.apply();
+                fd.dismiss();
+                selectTab(tab);
+            }
+        });
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SharedPreferences.Editor ed = meta.edit();
+                for (String k : keys) {
+                    ed.remove("rmin_" + k);
+                    ed.remove("rmax_" + k);
+                }
+                ed.apply();
+                fd.dismiss();
+                selectTab(tab);
+            }
+        });
+    }
+
+    private EditText rangeField(String hint, int value) {
+        EditText e = new EditText(this);
+        e.setSingleLine(true);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        e.setHint(hint);
+        e.setText(String.valueOf(value));
+        e.setTextSize(14);
+        return e;
     }
 
     private String describe(int v, String unit, String zeroLabel) {

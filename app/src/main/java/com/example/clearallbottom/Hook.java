@@ -71,7 +71,9 @@ public class Hook implements IXposedHookLoadPackage {
     private static volatile int tiltDeg = Prefs.D_TILT;
     private static volatile int depth = Prefs.D_DEPTH;
     private static volatile int liftDp = Prefs.D_LIFT;
-    private static volatile boolean invertTilt = Prefs.D_INVERT;
+    private static volatile int tiltVDeg = Prefs.D_TILT_V;
+    private static volatile int rotDeg = Prefs.D_ROT;
+    private static volatile int rotPosPct = Prefs.D_ROT_POS;
     private static volatile boolean pinClear = Prefs.D_PIN;
     private static volatile boolean flatTilt = Prefs.D_FLAT;
     private static volatile boolean tapHome = Prefs.D_TAP_HOME;
@@ -133,6 +135,8 @@ public class Hook implements IXposedHookLoadPackage {
     /** Newer styles: where each card was last put {dx, dy, cardCount}, to glide after removals. */
     private static final WeakHashMap<View, float[]> LASTV = new WeakHashMap<>();
     /** Cards whose clip bounds we set (Vertical / Slim list). */
+    private static final Set<View> PIVOTED =
+            Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
     private static final Set<View> CLIPPED =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
 
@@ -176,10 +180,14 @@ public class Hook implements IXposedHookLoadPackage {
         spacingPct = xp.getInt(Prefs.K_SPACING, Prefs.D_SPACING);
         shrinkPct = xp.getInt(Prefs.K_SHRINK, Prefs.D_SHRINK);
         fadePct = xp.getInt(Prefs.K_FADE, Prefs.D_FADE);
-        tiltDeg = xp.getInt(Prefs.K_TILT, Prefs.D_TILT);
+        tiltDeg = xp.getInt(Prefs.K_TILT, Prefs.defTilt(style));
+        // the old "invert tilt direction" switch is now just a negative tilt angle
+        if (xp.getBoolean(Prefs.K_INVERT, false)) tiltDeg = -tiltDeg;
+        tiltVDeg = xp.getInt(Prefs.K_TILT_V, Prefs.D_TILT_V);
+        rotDeg = xp.getInt(Prefs.K_ROT, Prefs.defRot(style));
+        rotPosPct = xp.getInt(Prefs.K_ROT_POS, Prefs.D_ROT_POS);
         depth = xp.getInt(Prefs.K_DEPTH, Prefs.D_DEPTH);
-        liftDp = xp.getInt(Prefs.K_LIFT, Prefs.D_LIFT);
-        invertTilt = xp.getBoolean(Prefs.K_INVERT, Prefs.D_INVERT);
+        liftDp = xp.getInt(Prefs.K_LIFT, Prefs.defLift(style));
         pinClear = xp.getBoolean(Prefs.K_PIN, Prefs.D_PIN);
         flatTilt = xp.getBoolean(Prefs.K_FLAT, Prefs.D_FLAT);
         tapHome = xp.getBoolean(Prefs.K_TAP_HOME, Prefs.D_TAP_HOME);
@@ -420,6 +428,7 @@ public class Hook implements IXposedHookLoadPackage {
 
             if (applyTransforms) debugDismiss(rv, cards, step, rvCenter, density);
 
+            final Layouts.Params tp = layoutParams(density);
             final boolean newStyle = Layouts.isLayoutStyle(st);
             if (newStyle) {
                 layoutNewStyle(rv, cards, step, rvCenter, density, applyTransforms, key, now);
@@ -483,18 +492,12 @@ public class Hook implements IXposedHookLoadPackage {
                     case Prefs.STYLE_STACK:
                         scale = Math.max(0.5f, 1f - shrink * tt);
                         visual = s * step * spacing * eff;
-                        dy = -liftDp * density * Math.min(tt, 3f);
                         alpha = Math.max(0f, 1f - fade * tt);
                         break;
                     case Prefs.STYLE_COVERFLOW:
                         scale = Math.max(0.5f, 1f - shrink * tt);
                         visual = s * step * spacing * eff;
                         alpha = Math.max(0f, 1f - fade * tt);
-                        rot = (invertTilt ? 1f : -1f) * s * tiltDeg * Math.min(tt, 1f);
-                        if (flatTilt) {
-                            squeeze = (float) Math.cos(Math.toRadians(Math.abs(rot)));
-                            rot = 0f;
-                        }
                         break;
                     case Prefs.STYLE_IPHONE:
                         if (t < 0f) {
@@ -512,9 +515,16 @@ public class Hook implements IXposedHookLoadPackage {
                     default:
                         break;
                 }
+                // lift, tilt and rotation work in every style
+                dy -= tp.lift * Math.min(tt, 3f);
+                Layouts.Tilt tl = Layouts.tilt(tp, false, Math.min(tt, 1f), s, scale * curX,
+                        c.getWidth());
+                squeeze = tl.squeeze;
+                visual += tl.ddx;
+                dy += tl.ddy;
                 float txAbs = visual - tLayout * step; // absolute translation to reach 'visual'
                 applyCard(c, scale * curX * squeeze, scale * curY, txAbs + glideOffset(c, now), dy + yOff,
-                        alpha, rot, 0f, density);
+                        alpha, tl.rotY, tl.rotZ, tl.rotX, tl.pivot, density);
                 applyRadius(c, density);
             }
         }
@@ -655,6 +665,22 @@ public class Hook implements IXposedHookLoadPackage {
      * list). The launcher's own sliding-to-fill-the-gap translation is ignored on purpose: the
      * cards stay put while one is dragged away, then glide to their new spots once it is gone.
      */
+    private static Layouts.Params layoutParams(float density) {
+        Layouts.Params p = new Layouts.Params();
+        p.spacing = spacingPct / 100f;
+        p.shrink = shrinkPct / 100f;
+        p.fade = fadePct / 100f;
+        p.gap = gapPct;
+        p.depth = depth;
+        p.tilt = tiltDeg;
+        p.tiltV = tiltVDeg;
+        p.rot = rotDeg;
+        p.rotPos = rotPosPct;
+        p.lift = liftDp * density;
+        p.flat = flatTilt;
+        return p;
+    }
+
     private static void layoutNewStyle(ViewGroup rv, List<View> cards, float step, float rvCenter,
                                        float density, boolean apply,
                                        IdentityHashMap<View, Float> key, long now) {
@@ -678,15 +704,7 @@ public class Hook implements IXposedHookLoadPackage {
             }
         }
 
-        Layouts.Params p = new Layouts.Params();
-        p.spacing = spacingPct / 100f;
-        p.shrink = shrinkPct / 100f;
-        p.fade = fadePct / 100f;
-        p.tilt = tiltDeg;
-        p.gap = gapPct;
-        p.depth = depth;
-        p.invert = invertTilt;
-        p.flat = flatTilt;
+        Layouts.Params p = layoutParams(density);
         float sizeX = widthPct / 100f, sizeY = heightPct / 100f;
         float yOff = yOffDp * density;
 
@@ -728,7 +746,7 @@ public class Hook implements IXposedHookLoadPackage {
             float gy = glideOffsetY(c, now);
             float gx = glideOffset(c, now);
             applyCard(c, o.sx, o.sy, o.dx - tLayout * step + gx, dyT + gy, o.alpha, o.rotY,
-                    o.rotZ, density);
+                    o.rotZ, o.rotX, o.pivot, density);
             applyRadius(c, density);
             setClip(c, o.clipTop, o.clipBottom);
         }
@@ -823,7 +841,8 @@ public class Hook implements IXposedHookLoadPackage {
 
     /** Sets scale/translation/alpha as (launcher's own value) combined with our effect. */
     private static void applyCard(View v, float sx, float sy, float dx, float dy,
-                                  float alpha, float rot, float rotZ, float density) {
+                                  float alpha, float rot, float rotZ, float rotX, float pivot,
+                                  float density) {
         float[] s = STATE.get(v);
         if (s == null) {
             s = new float[10];
@@ -843,7 +862,7 @@ public class Hook implements IXposedHookLoadPackage {
         v.setTranslationX(dx); // absolute (already includes the launcher's own translation)
         v.setTranslationY(bTY + dy);
         v.setAlpha(bA * alpha);
-        if (rot != 0f) {
+        if (rot != 0f || rotX != 0f) {
             v.setCameraDistance(density * 6000f);
             // Render 3D-tilted cards through an offscreen layer so their content isn't lost.
             if (LAYERED.add(v)) v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
@@ -853,7 +872,15 @@ public class Hook implements IXposedHookLoadPackage {
             v.setLayerType(View.LAYER_TYPE_NONE, null);
         }
         if (v.getRotationY() != rot) v.setRotationY(rot);
+        if (v.getRotationX() != rotX) v.setRotationX(rotX);
         if (v.getRotation() != rotZ) v.setRotation(rotZ);
+        if (pivot != 0f) {
+            v.setPivotX(v.getWidth() / 2f + pivot);
+            v.setPivotY(v.getHeight() / 2f);
+            PIVOTED.add(v);
+        } else if (PIVOTED.remove(v)) {
+            v.resetPivot();
+        }
 
         s[0] = v.getScaleX();        s[1] = bSX;
         s[2] = v.getScaleY();        s[3] = bSY;
@@ -875,8 +902,10 @@ public class Hook implements IXposedHookLoadPackage {
                 if (v.getTranslationY() == s[6]) v.setTranslationY(s[7]);
                 if (v.getAlpha() == s[8]) v.setAlpha(s[9]);
                 v.setRotationY(0f);
+                v.setRotationX(0f);
                 v.setRotation(0f);
             }
+            if (PIVOTED.remove(v)) v.resetPivot();
             if (CLIPPED.remove(v)) v.setClipBounds(null);
             if (LAYERED.remove(v)) v.setLayerType(View.LAYER_TYPE_NONE, null);
             View th = findThumb(v);
@@ -1691,6 +1720,8 @@ public class Hook implements IXposedHookLoadPackage {
                 c.setScaleY(1f);
                 c.setRotationY(0f);
                 c.setRotation(0f);
+                c.setRotationX(0f);
+                if (PIVOTED.remove(c)) c.resetPivot();
                 if (CLIPPED.remove(c)) c.setClipBounds(null);
                 LASTV.remove(c);
                 if (LAYERED.remove(c)) c.setLayerType(View.LAYER_TYPE_NONE, null);
