@@ -315,7 +315,10 @@ public class RecentsPreview extends View {
     private void drawLayoutCards(Canvas canvas, int style, Layouts.Params lp, int n, float cardW,
                                  float cardH, float cx, float cy, float step, float sizeX,
                                  float sizeY, int radiusDp, float yOff) {
-        final float headerH = 54 * d;
+        final float headerH = (style == Prefs.STYLE_SLIM ? 42 : 54) * d;
+        for (Layouts.Opt op : Layouts.options(style)) {
+            lp.opt.put(op.key, op.toggle ? (b(op.key, op.def == 1) ? 1 : 0) : i(op.key, op.def));
+        }
         final Layouts.Out[] outs = new Layouts.Out[n];
         List<Integer> order = new ArrayList<>();
         for (int idx = 0; idx < n; idx++) {
@@ -338,12 +341,54 @@ public class RecentsPreview extends View {
             transformAround(canvas, cardW, o.rotX, o.rotY, o.rotZ, o.pivot, o.pivotY);
             canvas.scale(o.sx, o.sy);
             canvas.translate(-o.pivot, -o.pivotY);
+            boolean slim = style == Prefs.STYLE_SLIM;
+            RectF win = null;
             if (!Float.isNaN(o.clipBottom)) {
-                canvas.clipRect(-cardW / 2f - 24 * d, o.clipTop - cardH / 2f,
-                        cardW / 2f + 24 * d, o.clipBottom - cardH / 2f);
+                float sAvg = Math.max(0.1f, (o.sx + o.sy) / 2f);
+                win = new RectF(o.clipLeft - cardW / 2f, o.clipTop - cardH / 2f,
+                        o.clipRight - cardW / 2f, o.clipBottom - cardH / 2f);
+                float wr = Math.min(Layouts.windowRadiusDp(style, lp) * d / sAvg,
+                        Math.min(win.width(), win.height()) / 2f);
+                float tr = slim ? wr : Math.min(wr, 6 * d / sAvg);
+                android.graphics.Path clip = new android.graphics.Path();
+                clip.addRoundRect(win, new float[]{tr, tr, tr, tr, wr, wr, wr, wr},
+                        android.graphics.Path.Direction.CW);
+                canvas.clipPath(clip);
+                if (slim) {
+                    float tint = Layouts.v(lp, "sl_tint") / 100f;
+                    int ac = ACCENTS[idx % ACCENTS.length];
+                    int base = 0xFF15171C;
+                    float tt = 0.45f * tint;
+                    int col = 0xFF000000
+                            | (Math.round((base >> 16 & 255) + ((ac >> 16 & 255) - (base >> 16 & 255)) * tt) << 16)
+                            | (Math.round((base >> 8 & 255) + ((ac >> 8 & 255) - (base >> 8 & 255)) * tt) << 8)
+                            | Math.round((base & 255) + ((ac & 255) - (base & 255)) * tt);
+                    p.setStyle(Paint.Style.FILL);
+                    p.setColor(Color_a(col, Math.round(o.alpha * 255)));
+                    canvas.drawRect(win, p);
+                }
             }
+            headerOnly = slim;
             drawCard(canvas, cardW, cardH, rad / Math.max(0.1f, Math.min(o.sx, o.sy)), idx,
                     o.alpha);
+            headerOnly = false;
+            if (slim && win != null && Layouts.v(lp, "sl_x") > 0f) {
+                float xr = 0.32f * win.height();
+                float xc = win.right - 1.25f * xr - 2f, yc = win.centerY();
+                int al = Math.round(o.alpha * 255);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(Color_a(0x99101216, al));
+                canvas.drawCircle(xc, yc, xr, p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeWidth(xr * 0.12f);
+                p.setColor(Color_a(0xFFFFFFFF, al));
+                float hh2 = xr * 0.36f;
+                canvas.drawLine(xc - hh2, yc - hh2, xc + hh2, yc + hh2, p);
+                canvas.drawLine(xc - hh2, yc + hh2, xc + hh2, yc - hh2, p);
+                p.setStyle(Paint.Style.FILL);
+                p.setStrokeCap(Paint.Cap.BUTT);
+            }
             canvas.restore();
         }
     }
@@ -364,10 +409,26 @@ public class RecentsPreview extends View {
         }
     }
 
+    /** Slim list: only the icon and the name are drawn, no card. */
+    private boolean headerOnly = false;
+
     private void drawCard(Canvas canvas, float w, float h, float rad, int idx, float alpha) {
         int a = Math.round(alpha * 255);
         int accent = ACCENTS[idx % ACCENTS.length];
         float l = -w / 2f, t = -h / 2f;
+        if (headerOnly) {
+            float hh0 = 54 * d;
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(Color_a(accent, a));
+            canvas.drawCircle(l + 28 * d, t + hh0 / 2f, 12 * d, p);
+            p.setColor(Color_a(0xFFFFFFFF, a));
+            p.setTextSize(15 * d);
+            p.setTextAlign(Paint.Align.LEFT);
+            p.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            canvas.drawText(NAMES[idx % NAMES.length], l + 50 * d, t + hh0 / 2f + 5 * d, p);
+            p.setTypeface(Typeface.DEFAULT);
+            return;
+        }
 
         // soft shadow
         p.setStyle(Paint.Style.FILL);

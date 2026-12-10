@@ -6,7 +6,12 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Rect;
@@ -35,6 +40,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.IdentityHashMap;
@@ -139,6 +145,13 @@ public class Hook implements IXposedHookLoadPackage {
     /** Newer styles: where each card was last put {dx, dy, cardCount}, to glide after removals. */
     private static final WeakHashMap<View, float[]> LASTV = new WeakHashMap<>();
     /** Cards whose clip bounds we set (Vertical / Slim list). */
+    /** Values of the active style's own options (see Layouts.options). */
+    private static volatile Map<String, Integer> styleOpts = new HashMap<>();
+    private static Layouts.Params curParams = new Layouts.Params();
+    /** Thumbnails we hid (Slim list shows no app content). */
+    private static final Set<View> HIDDEN = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    private static final WeakHashMap<View, int[]> APPCOLOR = new WeakHashMap<>();
+    private static View xCard;
     private static final Set<View> PIVOTED =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
     private static final Set<View> CLIPPED =
@@ -235,6 +248,12 @@ public class Hook implements IXposedHookLoadPackage {
         cfgVersion++;
         clearBottomDp = xp.getInt(Prefs.K_CLEAR_BOTTOM, Prefs.D_CLEAR_BOTTOM);
         gapPct = xp.getInt(Prefs.K_GAP, Prefs.D_GAP);
+        Map<String, Integer> opts = new HashMap<>();
+        for (Layouts.Opt op : Layouts.options(style)) {
+            opts.put(op.key, op.toggle ? (xp.getBoolean(op.key, op.def == 1) ? 1 : 0)
+                    : xp.getInt(op.key, op.def));
+        }
+        styleOpts = opts;
     }
 
     // ---------------- state ----------------
@@ -349,7 +368,7 @@ public class Hook implements IXposedHookLoadPackage {
                             for (View v : order) {
                                 if (v.getVisibility() != View.VISIBLE) continue;
                                 if (skipped.contains(v)) continue;
-                                dc.invoke(rv, canvas, v, time);
+                                drawCardWindowed(rv, canvas, v, dc, time);
                             }
                             param.setObjectExtra("custom", Boolean.TRUE);
                             param.setResult(null);
@@ -445,6 +464,7 @@ public class Hook implements IXposedHookLoadPackage {
             for (View c : cards) {
                 if (newStyle) continue;
                 if (CLIPPED.remove(c)) c.setClipBounds(null);
+                showThumb(c);
                 float layoutCenter = c.getLeft() + c.getWidth() / 2f;
                 float tLayout = (layoutCenter - rv.getScrollX() - rvCenter) / step;
                 // Include the launcher's own horizontal translation (e.g. the gap-closing
@@ -658,14 +678,20 @@ public class Hook implements IXposedHookLoadPackage {
         return 1f;
     }
 
-    private static void setClip(View c, float top, float bottom) {
+    private static void setClip(View c, float left, float top, float right, float bottom) {
         if (Float.isNaN(bottom)) {
             if (CLIPPED.remove(c)) c.setClipBounds(null);
             return;
         }
-        int pad = Math.round(24 * c.getResources().getDisplayMetrics().density);
-        c.setClipBounds(new Rect(-pad, Math.round(top), c.getWidth() + pad, Math.round(bottom)));
+        c.setClipBounds(new Rect(Math.round(left), Math.round(top), Math.round(right),
+                Math.round(bottom)));
         CLIPPED.add(c);
+    }
+
+    private static void showThumb(View card) {
+        if (HIDDEN.isEmpty()) return;
+        View th = findThumb(card);
+        if (th != null && HIDDEN.remove(th)) th.setVisibility(View.VISIBLE);
     }
 
     /**
@@ -687,6 +713,7 @@ public class Hook implements IXposedHookLoadPackage {
         p.rotPosV = rotPosVPct;
         p.lift = liftDp * density;
         p.flat = flatTilt;
+        p.opt = styleOpts;
         return p;
     }
 
@@ -714,6 +741,7 @@ public class Hook implements IXposedHookLoadPackage {
         }
 
         Layouts.Params p = layoutParams(density);
+        curParams = p;
         float sizeX = widthPct / 100f, sizeY = heightPct / 100f;
         float yOff = yOffDp * density;
 
@@ -757,7 +785,15 @@ public class Hook implements IXposedHookLoadPackage {
             applyCard(c, o.sx, o.sy, o.dx - tLayout * step + gx, dyT + gy, o.alpha, o.rotY,
                     o.rotZ, o.rotX, o.pivot, o.pivotY, density);
             applyRadius(c, density);
-            setClip(c, o.clipTop, o.clipBottom);
+            setClip(c, o.clipLeft, o.clipTop, o.clipRight, o.clipBottom);
+            if (style == Prefs.STYLE_SLIM) {
+                if (th != null && th.getVisibility() == View.VISIBLE) {
+                    th.setVisibility(View.INVISIBLE);
+                    HIDDEN.add(th);
+                }
+            } else {
+                showThumb(c);
+            }
         }
     }
 
@@ -916,6 +952,7 @@ public class Hook implements IXposedHookLoadPackage {
             }
             if (PIVOTED.remove(v)) v.resetPivot();
             if (CLIPPED.remove(v)) v.setClipBounds(null);
+            showThumb(v);
             if (LAYERED.remove(v)) v.setLayerType(View.LAYER_TYPE_NONE, null);
             View th = findThumb(v);
             if (th != null) restoreRadius(th);
@@ -923,6 +960,150 @@ public class Hook implements IXposedHookLoadPackage {
         STATE.clear();
         skipped.clear();
         LASTV.clear();
+    }
+
+
+    // ---------------- strip styles: rounded window, slim row look ----------------
+    private static int appColor(View card) {
+        View ic = iconOf(card);
+        if (ic == null) return 0xFF4A5060;
+        Drawable dr = null;
+        try {
+            dr = (Drawable) XposedHelpers.callMethod(ic, "getDrawable");
+        } catch (Throwable ignored) {
+        }
+        int id = dr == null ? 0 : System.identityHashCode(dr);
+        int[] cached = APPCOLOR.get(card);
+        if (cached != null && cached[0] == id) return cached[1];
+        int col = 0xFF4A5060;
+        if (dr != null) {
+            try {
+                Bitmap bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+                Canvas cv = new Canvas(bmp);
+                Rect old = dr.copyBounds();
+                dr.setBounds(0, 0, 16, 16);
+                dr.draw(cv);
+                dr.setBounds(old);
+                float r = 0, g = 0, b = 0, wsum = 0;
+                for (int y = 0; y < 16; y++) {
+                    for (int x = 0; x < 16; x++) {
+                        int px = bmp.getPixel(x, y);
+                        if (Color.alpha(px) < 128) continue;
+                        int pr = Color.red(px), pg = Color.green(px), pb = Color.blue(px);
+                        int mx = Math.max(pr, Math.max(pg, pb)), mn = Math.min(pr, Math.min(pg, pb));
+                        float w = 1f + 4f * (mx - mn) / 255f;
+                        r += pr * w;
+                        g += pg * w;
+                        b += pb * w;
+                        wsum += w;
+                    }
+                }
+                bmp.recycle();
+                if (wsum > 0f) col = Color.rgb(Math.round(r / wsum), Math.round(g / wsum),
+                        Math.round(b / wsum));
+            } catch (Throwable ignored) {
+            }
+        }
+        APPCOLOR.put(card, new int[]{id, col});
+        return col;
+    }
+
+    private static int mix(int a, int b, float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        return Color.rgb(Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * t),
+                Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * t),
+                Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t));
+    }
+
+    /** Close (X) button of a Slim list row: {centre x, centre y, radius} in card coordinates. */
+    private static float[] slimX(RectF win) {
+        float r = 0.32f * win.height();
+        return new float[]{win.right - 1.25f * r - 2f, win.centerY(), r};
+    }
+
+    /**
+     * Draws a card of the strip styles (Vertical list, Slim list, Wheel) through a rounded
+     * window; the Slim list also gets its tinted row background and X button.
+     */
+    private static void drawCardWindowed(ViewGroup rv, Canvas canvas, View v, Method dc,
+                                         long time) throws Exception {
+        Rect cb = v.getClipBounds();
+        if (cb == null || !CLIPPED.contains(v) || !Layouts.usesClip(style)) {
+            dc.invoke(rv, canvas, v, time);
+            return;
+        }
+        float d = rv.getResources().getDisplayMetrics().density;
+        Matrix full = new Matrix();
+        full.setTranslate(v.getLeft() - rv.getScrollX(), v.getTop() - rv.getScrollY());
+        full.preConcat(v.getMatrix());
+        Matrix inv = new Matrix();
+        if (!full.invert(inv)) {
+            dc.invoke(rv, canvas, v, time);
+            return;
+        }
+        boolean slim = style == Prefs.STYLE_SLIM;
+        float sAvg = (Math.abs(v.getScaleX()) + Math.abs(v.getScaleY())) / 2f;
+        if (sAvg < 0.05f) sAvg = 1f;
+        RectF win = new RectF(cb);
+        float rad = Math.min(Layouts.windowRadiusDp(style, curParams) * d / sAvg,
+                Math.min(win.width(), win.height()) / 2f);
+        float topRad = slim ? rad : Math.min(rad, 6f * d / sAvg);
+        Path path = new Path();
+        path.addRoundRect(win, new float[]{topRad, topRad, topRad, topRad, rad, rad, rad, rad},
+                Path.Direction.CW);
+        int save = canvas.save();
+        canvas.concat(full);
+        canvas.clipPath(path);
+        int alpha = Math.round(255f * Math.max(0f, Math.min(1f, v.getAlpha())));
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        if (slim) {
+            float tint = Layouts.v(curParams, "sl_tint") / 100f;
+            int col = mix(0xFF15171C, appColor(v), 0.45f * tint);
+            paint.setColor((col & 0x00FFFFFF) | (alpha << 24));
+            canvas.drawRect(win, paint);
+        }
+        canvas.concat(inv);
+        dc.invoke(rv, canvas, v, time);
+        if (slim && Layouts.v(curParams, "sl_x") > 0f) {
+            canvas.concat(full);
+            float[] x = slimX(win);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor((0x99101216 & 0x00FFFFFF) | ((alpha * 0x99 / 255) << 24));
+            canvas.drawCircle(x[0], x[1], x[2], paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(x[2] * 0.12f);
+            paint.setColor((0xFFFFFFFF & 0x00FFFFFF) | (alpha << 24));
+            float h = x[2] * 0.36f;
+            canvas.drawLine(x[0] - h, x[1] - h, x[0] + h, x[1] + h, paint);
+            canvas.drawLine(x[0] - h, x[1] + h, x[0] + h, x[1] - h, paint);
+        }
+        canvas.restoreToCount(save);
+    }
+
+    /** The Slim list card whose X button is under (x, y), if any. */
+    private static View slimXAt(ViewGroup rv, float x, float y) {
+        if (style != Prefs.STYLE_SLIM || Layouts.v(curParams, "sl_x") <= 0f) return null;
+        List<View> order = buildOrder(rv, false);
+        for (int i = order.size() - 1; i >= 0; i--) {
+            View c = order.get(i);
+            if (!c.getClass().getName().endsWith("TaskView")) continue;
+            if (c.getVisibility() != View.VISIBLE || skipped.contains(c)) continue;
+            Rect cb = c.getClipBounds();
+            if (cb == null) continue;
+            float[] pt = {x + rv.getScrollX() - c.getLeft(), y + rv.getScrollY() - c.getTop()};
+            Matrix m = c.getMatrix();
+            if (!m.isIdentity()) {
+                Matrix inv = new Matrix();
+                if (m.invert(inv)) inv.mapPoints(pt);
+            }
+            float[] xb = slimX(new RectF(cb));
+            if (Math.hypot(pt[0] - xb[0], pt[1] - xb[1]) <= xb[2] * 1.4f) return c;
+            if (pt[0] >= cb.left && pt[0] <= cb.right && pt[1] >= cb.top && pt[1] <= cb.bottom) {
+                return null; // the topmost card under the finger is not on its X
+            }
+        }
+        return null;
     }
 
     // ---------------- corner roundness ----------------
@@ -1105,6 +1286,28 @@ public class Hook implements IXposedHookLoadPackage {
                             param.setResult(true);
                             return;
                         }
+                        if (xCard != null) {
+                            int xa = ev.getActionMasked();
+                            if (xa == MotionEvent.ACTION_UP) {
+                                View t = xCard;
+                                xCard = null;
+                                if (slimXAt(rv, ev.getX(), ev.getY()) == t) {
+                                    param.setObjectExtra("dismissCard", t);
+                                }
+                            } else if (xa == MotionEvent.ACTION_CANCEL) {
+                                xCard = null;
+                            }
+                            param.setResult(true);
+                            return;
+                        }
+                        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                            View xt = slimXAt(rv, ev.getX(), ev.getY());
+                            if (xt != null) {
+                                xCard = xt;
+                                param.setResult(true);
+                                return;
+                            }
+                        }
                         if (style == Prefs.STYLE_ORIGINAL && !iconPopup) return;
 
                         int action = ev.getActionMasked();
@@ -1183,6 +1386,11 @@ public class Hook implements IXposedHookLoadPackage {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
+                        Object dis = param.getObjectExtra("dismissCard");
+                        if (dis instanceof View) {
+                            XposedHelpers.callMethod(param.thisObject, "dismissTask", dis, true,
+                                    true);
+                        }
                         Object card = param.getObjectExtra("tapCard");
                         if (card instanceof View) ((View) card).performClick();
                         Object mn = param.getObjectExtra("tapMenu");

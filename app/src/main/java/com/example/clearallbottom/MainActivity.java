@@ -364,7 +364,86 @@ public class MainActivity extends Activity {
         styleLabel.setText(STYLE_NAMES[s]);
     }
 
+    /** The style whose own settings page is open (-1 = none). */
+    private int subStyle = -1;
+
+    private static String styleHint(int id) {
+        switch (id) {
+            case Prefs.STYLE_WHEEL:
+                return "Cards roll around a drum. The curve sets how quickly rows bend away; "
+                        + "shrinking and dimming fade the rows towards the edges.";
+            case Prefs.STYLE_VLIST:
+                return "Strips of each card stacked top to bottom. Choose how much of every card "
+                        + "shows and how the strips are spaced; negative spacing overlaps them.";
+            case Prefs.STYLE_SLIM:
+                return "One row per app with only icon, name and a close button. The row takes "
+                        + "a tint from the app's own color.";
+            case Prefs.STYLE_STAIRS:
+                return "Each card steps sideways and up or down from the one before it. Negative "
+                        + "steps flip the direction.";
+            case Prefs.STYLE_ZOOM:
+                return "A dock of small cards that magnify towards the middle. Spread sets how "
+                        + "many neighbours are enlarged.";
+            case Prefs.STYLE_TILT:
+                return "A deck whose cards turn away from the middle. Peek and sweep set how far "
+                        + "older and newer cards sit from the front one; the tilt angles are in "
+                        + "Card options.";
+            default:
+                return "";
+        }
+    }
+
+    private void openStylePage(int id) {
+        subStyle = id;
+        ramPreview = null;
+        presetSpinner = null;
+        styleTiles.clear();
+        content.removeAllViews();
+        if (contentScroll != null) contentScroll.scrollTo(0, 0);
+        buildStylePage(id);
+    }
+
+    private void buildStylePage(final int id) {
+        LinearLayout c = newCard();
+        TextView back = text("\u2039  Back to styles", 14, ACCENT, true);
+        back.setPadding(0, dp(4), 0, dp(10));
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectTab(tab);
+            }
+        });
+        c.addView(back);
+        cardTitle(c, STYLE_NAMES[id] + " options");
+        note(c, styleHint(id));
+        Layouts.Opt[] opts = Layouts.options(id);
+        for (Layouts.Opt o : opts) {
+            if (o.toggle) toggle(c, o.key, o.label, null, o.def == 1);
+            else slider(c, o.key, o.label, o.min, o.max, o.def, o.unit, null);
+        }
+        c = newCard();
+        addButton(c, makeButton("Reset these options", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SharedPreferences.Editor ed = sp.edit();
+                for (Layouts.Opt o : Layouts.options(id)) ed.remove(o.key);
+                ed.apply();
+                openStylePage(id);
+            }
+        }));
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (subStyle >= 0) {
+            selectTab(tab);
+        } else {
+            super.onBackPressed();
+        }
+    }
+
     private void selectTab(int idx) {
+        subStyle = -1;
         tab = idx;
         meta.edit().putInt("tab", idx).apply();
         for (int i = 0; i < tabViews.size(); i++) {
@@ -425,12 +504,32 @@ public class MainActivity extends Activity {
                 }
                 final int idx = STYLE_ORDER[row * 2 + col];
                 LinearLayout tile = new LinearLayout(this);
-                tile.setOrientation(LinearLayout.VERTICAL);
-                tile.setPadding(dp(12), dp(12), dp(12), dp(12));
-                tile.addView(text(STYLE_NAMES[idx], 15, TEXT, true));
+                tile.setOrientation(LinearLayout.HORIZONTAL);
+                tile.setPadding(dp(12), dp(12), dp(6), dp(12));
+                LinearLayout texts = new LinearLayout(this);
+                texts.setOrientation(LinearLayout.VERTICAL);
+                texts.addView(text(STYLE_NAMES[idx], 15, TEXT, true));
                 TextView d = text(STYLE_DESC[idx], 11, SUB, false);
                 d.setPadding(0, dp(3), 0, 0);
-                tile.addView(d);
+                texts.addView(d);
+                tile.addView(texts, new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                if (Layouts.options(idx).length > 0) {
+                    // a pencil opens the style's own settings page
+                    TextView pencil = text("\u270E", 18, TEXT, false);
+                    pencil.setGravity(Gravity.CENTER);
+                    pencil.setPadding(dp(10), dp(4), dp(10), dp(4));
+                    pencil.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            sp.edit().putInt(Prefs.K_STYLE, idx).apply();
+                            openStylePage(idx);
+                        }
+                    });
+                    tile.addView(pencil, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+                }
                 tile.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -495,9 +594,10 @@ public class MainActivity extends Activity {
         c = section(card, "Gaps", "Space between neighbouring cards");
         slider(c, Prefs.K_SPACING, "Horizontal gap", 0, 100, Prefs.D_SPACING, "%", null);
         slider(c, Prefs.K_GAP, "Vertical gap", 0, 250, Prefs.D_GAP, "%", null);
-        note(c, "Horizontal gap is used by the stack styles (Stack, Stack old, Cover flow, "
-                + "iPhone style). Vertical gap is used by List, Grid, Stack, Tilt stack, "
-                + "Vertical list and Slim list; 100% is the recommended gap for each style.");
+        note(c, "Horizontal gap spaces cards sideways, Vertical gap spaces them up and down. "
+                + "They work in every style (32% and 100% are the designed defaults): for "
+                + "example Horizontal gap widens a List or Carousel, Vertical gap spreads a "
+                + "Vertical list, Wheel or Stairs.");
 
         c = section(card, "Stack layout", "How the cards behind the front one look");
         note(c, "Not used by the Original style. Lift is used by every style except Grid.");
@@ -1003,6 +1103,9 @@ public class MainActivity extends Activity {
             buildCardsTab();
             buildButtonTab();
             buildRamTab();
+            for (int st : STYLE_ORDER) {
+                if (Layouts.options(st).length > 0) buildStylePage(st);
+            }
         } finally {
             content = savedContent;
             ramPreview = savedRam;
