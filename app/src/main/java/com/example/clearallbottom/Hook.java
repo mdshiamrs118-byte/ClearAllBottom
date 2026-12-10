@@ -1034,7 +1034,9 @@ public class Hook implements IXposedHookLoadPackage {
         }
         float d = rv.getResources().getDisplayMetrics().density;
         Matrix full = new Matrix();
-        full.setTranslate(v.getLeft() - rv.getScrollX(), v.getTop() - rv.getScrollY());
+        // dispatchDraw's canvas is already translated by -scroll, so a card sits at left/top
+        // here; subtracting the scroll again shifted the window off the card (nothing drew)
+        full.setTranslate(v.getLeft(), v.getTop());
         full.preConcat(v.getMatrix());
         Matrix inv = new Matrix();
         if (!full.invert(inv)) {
