@@ -444,41 +444,91 @@ public class MainActivity extends Activity {
     }
 
     private void buildCardsTab() {
-        LinearLayout c = newCard();
-        cardTitle(c, "Size and shape");
+        LinearLayout card = newCard();
+        cardTitle(card, "Card options");
+
+        LinearLayout c = section(card, "Size and shape", "Width, height, corners and position");
         slider(c, Prefs.K_WIDTH, "Card width", 50, 150, Prefs.D_WIDTH, "%", null);
         slider(c, Prefs.K_HEIGHT, "Card height", 50, 150, Prefs.D_HEIGHT, "%", null);
         slider(c, Prefs.K_RADIUS, "Corner roundness", 0, 64, Prefs.D_RADIUS, " dp", "Stock");
         slider(c, Prefs.K_YOFF, "Move cards up / down", -150, 150, Prefs.D_YOFF, " dp", null);
 
-        c = newCard();
-        cardTitle(c, "Transition");
+        c = section(card, "Transition", "Animation from the stock size");
         toggle(c, Prefs.K_TRANS_ON, "Smooth transition",
                 "Animate from stock size to custom size (off = custom size right away)",
                 Prefs.D_TRANS_ON);
         slider(c, Prefs.K_TRANS_MS, "Duration", 100, 800, Prefs.D_TRANS_MS, " ms", null);
 
-        c = newCard();
-        cardTitle(c, "Stack layout");
-        note(c, "Not used by the Original style. Width, height and corners apply to every style.");
-        slider(c, Prefs.K_SPACING, "Spacing between cards", 0, 100, Prefs.D_SPACING, "%", null);
+        c = section(card, "Gaps", "Space between neighbouring cards");
+        slider(c, Prefs.K_SPACING, "Horizontal gap", 0, 100, Prefs.D_SPACING, "%", null);
+        slider(c, Prefs.K_GAP, "Vertical gap", 0, 250, Prefs.D_GAP, "%", null);
+        note(c, "Horizontal gap is used by the stack styles (Stack, Stack old, Cover flow, "
+                + "iPhone style). Vertical gap is used by List, Grid, Stack, Tilt stack, "
+                + "Vertical list and Slim list; 100% is the recommended gap for each style.");
+
+        c = section(card, "Stack layout", "How the cards behind the front one look");
+        note(c, "Not used by the Original style.");
         slider(c, Prefs.K_SHRINK, "Back cards shrink", 0, 25, Prefs.D_SHRINK, "% per step", null);
         slider(c, Prefs.K_FADE, "Back cards fade", 0, 50, Prefs.D_FADE, "% per step", null);
         slider(c, Prefs.K_DEPTH, "Cards visible each side", 1, 6, Prefs.D_DEPTH, "", null);
         slider(c, Prefs.K_LIFT, "Lift of back cards (Stack old)", 0, 40, Prefs.D_LIFT, " dp", null);
 
-        c = newCard();
-        cardTitle(c, "List, grid and strips");
-        note(c, "For List, Grid, Stack, Tilt stack, Vertical list and Slim list. "
-                + "100% is the recommended gap for each style.");
-        slider(c, Prefs.K_GAP, "Gap between cards", 0, 250, Prefs.D_GAP, "%", null);
-
-        c = newCard();
-        cardTitle(c, "Cover flow / Tilt stack tilt");
+        c = section(card, "Tilt", "Cover flow and Tilt stack");
         slider(c, Prefs.K_TILT, "Tilt angle", 0, 80, Prefs.D_TILT, "\u00B0", null);
         toggle(c, Prefs.K_INVERT, "Invert tilt direction", null, Prefs.D_INVERT);
         toggle(c, Prefs.K_FLAT, "Flat tilt, no 3D",
                 "Use this if the side cards look black", Prefs.D_FLAT);
+    }
+
+    /**
+     * A collapsible sub-section inside a card: a tappable header row and a body that starts
+     * collapsed. Returns the body to add rows to.
+     */
+    private LinearLayout section(LinearLayout card, String title, String sub) {
+        if (card.getChildCount() > 1) {
+            View line = new View(this);
+            line.setBackgroundColor(0x1FFFFFFF);
+            LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+            ll.topMargin = dp(4);
+            card.addView(line, ll);
+        }
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(0, dp(12), 0, dp(12));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(text(title, 15, TEXT, true));
+        if (sub != null) {
+            TextView st = text(sub, 11, SUB, false);
+            st.setPadding(0, dp(2), 0, 0);
+            texts.addView(st);
+        }
+        head.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView arrow = text("\u25B8", 18, SUB, true);
+        head.addView(arrow);
+        card.addView(head, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setVisibility(View.GONE);
+        // placeholder so the first row gets no divider but the following ones do
+        body.addView(new View(this), new LinearLayout.LayoutParams(1, 0));
+        card.addView(body, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        head.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean open = body.getVisibility() != View.VISIBLE;
+                body.setVisibility(open ? View.VISIBLE : View.GONE);
+                arrow.setText(open ? "\u25BE" : "\u25B8");
+            }
+        });
+        return body;
     }
 
     private void buildButtonTab() {
