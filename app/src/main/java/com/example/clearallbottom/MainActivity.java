@@ -498,10 +498,13 @@ public class MainActivity extends Activity {
                 "\u00B0", null);
         slider(c, Prefs.K_ROT, "Rotate angle", -100, 100, Prefs.defRot(curStyle), "\u00B0",
                 null);
-        slider(c, Prefs.K_ROT_POS, "Rotate position", -100, 100, Prefs.D_ROT_POS, "%",
-                "Center");
-        note(c, "Rotate position is where the rotation turns around, from the left edge of "
-                + "the card (-100) to its right edge (100).");
+        slider(c, Prefs.K_ROT_POS, "Rotate horizontal position", -100, 100,
+                Prefs.D_ROT_POS, "%", "Center");
+        slider(c, Prefs.K_ROT_POS_V, "Rotate vertical position", -100, 100,
+                Prefs.D_ROT_POS_V, "%", "Center");
+        note(c, "Where the rotation turns around: horizontally from the left edge of the card "
+                + "(-100) to its right edge (100), vertically from the top edge (-100) to the "
+                + "bottom edge (100).");
         toggle(c, Prefs.K_FLAT, "Flat horizontal tilt, no 3D",
                 "Use this if the side cards look black", Prefs.D_FLAT);
     }

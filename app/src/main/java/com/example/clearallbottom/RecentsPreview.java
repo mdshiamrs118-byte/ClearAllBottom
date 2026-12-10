@@ -201,6 +201,7 @@ public class RecentsPreview extends View {
         lp.tiltV = i(Prefs.K_TILT_V, Prefs.D_TILT_V);
         lp.rot = i(Prefs.K_ROT, Prefs.defRot(style));
         lp.rotPos = i(Prefs.K_ROT_POS, Prefs.D_ROT_POS);
+        lp.rotPosV = i(Prefs.K_ROT_POS_V, Prefs.D_ROT_POS_V);
         lp.lift = i(Prefs.K_LIFT, Prefs.defLift(style)) * d;
         lp.flat = b(Prefs.K_FLAT, Prefs.D_FLAT);
 
@@ -277,16 +278,18 @@ public class RecentsPreview extends View {
             }
             if (alpha <= 0.01f) continue;
 
-            float pivot = 0f, rotX = 0f, rotZ = 0f;
+            float pivot = 0f, pivotY = 0f, rotX = 0f, rotZ = 0f;
             if (style != Prefs.STYLE_ORIGINAL) {
                 // lift, tilt and rotation work in every style
                 dy -= lp.lift * Math.min(tt, 3f);
-                Layouts.Tilt tl = Layouts.tilt(lp, false, Math.min(tt, 1f), s, scale * curX, cardW);
+                Layouts.Tilt tl = Layouts.tilt(lp, false, Math.min(tt, 1f), s, scale * curX,
+                        scale * curY, cardW, cardH);
                 squeeze = tl.squeeze;
                 rot = tl.rotY;
                 rotX = tl.rotX;
                 rotZ = tl.rotZ;
                 pivot = tl.pivot;
+                pivotY = tl.pivotY;
                 visual += tl.ddx;
                 dy += tl.ddy;
             }
@@ -298,9 +301,9 @@ public class RecentsPreview extends View {
 
             canvas.save();
             canvas.translate(ccx, ccy);
-            transformAround(canvas, cardW, rotX, rot, rotZ, pivot);
+            transformAround(canvas, cardW, rotX, rot, rotZ, pivot, pivotY);
             canvas.scale(sx, sy);
-            if (pivot != 0f) canvas.translate(-pivot, 0f);
+            canvas.translate(-pivot, -pivotY);
             // corner radius is in screen dp, so undo the card scale to keep it constant
             drawCard(canvas, cardW, cardH, rad / Math.max(0.1f, Math.min(sx, sy)),
                     idx, alpha);
@@ -332,9 +335,9 @@ public class RecentsPreview extends View {
             float rad = (radiusDp > 0 ? radiusDp : 16) * d;
             canvas.save();
             canvas.translate(cx + o.dx, cy + o.dy + yOff);
-            transformAround(canvas, cardW, o.rotX, o.rotY, o.rotZ, o.pivot);
+            transformAround(canvas, cardW, o.rotX, o.rotY, o.rotZ, o.pivot, o.pivotY);
             canvas.scale(o.sx, o.sy);
-            if (o.pivot != 0f) canvas.translate(-o.pivot, 0f);
+            canvas.translate(-o.pivot, -o.pivotY);
             if (!Float.isNaN(o.clipBottom)) {
                 canvas.clipRect(-cardW / 2f - 24 * d, o.clipTop - cardH / 2f,
                         cardW / 2f + 24 * d, o.clipBottom - cardH / 2f);
@@ -347,8 +350,8 @@ public class RecentsPreview extends View {
 
     /** Rotation around a point `pivot` px to the right of the card centre (same as the launcher). */
     private void transformAround(Canvas canvas, float cardW, float rotX, float rotY, float rotZ,
-                                 float pivot) {
-        if (pivot != 0f) canvas.translate(pivot, 0f);
+                                 float pivot, float pivotY) {
+        canvas.translate(pivot, pivotY);
         if (rotZ != 0f) canvas.rotate(rotZ);
         if (rotX != 0f || rotY != 0f) {
             camera.save();

@@ -68,6 +68,7 @@ public final class Prefs {
     public static final String K_TILT_V = "tilt_v_deg";
     public static final String K_ROT = "rot_deg";
     public static final String K_ROT_POS = "rot_pos_pct";
+    public static final String K_ROT_POS_V = "rot_pos_v_pct";
 
     public static final int D_STYLE = STYLE_STACK;
     public static final int D_WIDTH = 100;
@@ -113,6 +114,7 @@ public final class Prefs {
     public static final int D_TILT_V = 0;
     public static final int D_ROT = 0;
     public static final int D_ROT_POS = 0;
+    public static final int D_ROT_POS_V = 0;
     public static final int D_GAP = 100;       // % of the style's recommended gap between cards
 
     /**

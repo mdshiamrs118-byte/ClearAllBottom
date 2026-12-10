@@ -27,6 +27,8 @@ final class Layouts {
         float tilt, tiltV, rot;
         /** Where the rotation happens horizontally, -100 (left edge) .. 100 (right edge). */
         float rotPos;
+        /** Same, vertically: -100 (top edge) .. 100 (bottom edge). */
+        float rotPosV;
         /** Lift of back cards, px. */
         float lift;
         int depth;
@@ -34,7 +36,7 @@ final class Layouts {
     }
 
     static final class Tilt {
-        float rotX, rotY, rotZ, squeeze = 1f, ddx, ddy, pivot;
+        float rotX, rotY, rotZ, squeeze = 1f, ddx, ddy, pivot, pivotY;
     }
 
     /**
@@ -46,7 +48,8 @@ final class Layouts {
      * @param s        side: -1 older / left or up, +1 newer / right or down
      * @param sx       the card's horizontal scale after the style's own sizing
      */
-    static Tilt tilt(Params p, boolean vertical, float k, float s, float sx, float w0) {
+    static Tilt tilt(Params p, boolean vertical, float k, float s, float sx, float sy,
+                     float w0, float h0) {
         Tilt r = new Tilt();
         if (vertical) {
             r.rotX = -s * p.tiltV * k;
@@ -61,19 +64,23 @@ final class Layouts {
             r.rotY = 0f;
         }
         r.pivot = p.rotPos / 100f * w0 / 2f;
-        if (r.pivot != 0f) {
+        r.pivotY = p.rotPosV / 100f * h0 / 2f;
+        if (r.pivot != 0f || r.pivotY != 0f) {
             // the card turns around a point away from its centre: keep its centre where it was
-            float sxe = sx * r.squeeze;
+            float sxe = sx * r.squeeze * (r.rotY != 0f
+                    ? (float) Math.cos(Math.toRadians(r.rotY)) : 1f);
+            float sye = sy * (r.rotX != 0f ? (float) Math.cos(Math.toRadians(r.rotX)) : 1f);
             double z = Math.toRadians(r.rotZ);
-            float cy = r.rotY != 0f ? (float) Math.cos(Math.toRadians(r.rotY)) : 1f;
-            r.ddx = r.pivot * (1f - sxe * (float) Math.cos(z) * cy);
-            r.ddy = -r.pivot * sxe * (float) Math.sin(z);
+            float cz = (float) Math.cos(z), sz = (float) Math.sin(z);
+            float a = -r.pivot * sxe, b = -r.pivotY * sye;
+            r.ddx = a * cz - b * sz + r.pivot;
+            r.ddy = a * sz + b * cz + r.pivotY;
         }
         return r;
     }
 
     static final class Out {
-        float sx = 1f, sy = 1f, dx, dy, alpha = 1f, rotX, rotY, rotZ, pivot, z;
+        float sx = 1f, sy = 1f, dx, dy, alpha = 1f, rotX, rotY, rotZ, pivot, pivotY, z;
         boolean visible = true;
         /** Visible window in the card's own coordinates (top may be above the card). NaN = whole card. */
         float clipTop, clipBottom = Float.NaN;
@@ -177,12 +184,13 @@ final class Layouts {
         boolean grid = style == Prefs.STYLE_GRID;
         float side = grid ? Math.signum(o.dx) : s;
         float k = grid ? 1f : Math.min(tt, 1f);
-        Tilt tl = tilt(p, usesClip(style), k, side, o.sx, w0);
+        Tilt tl = tilt(p, usesClip(style), k, side, o.sx, o.sy, w0, h0);
         o.sx *= tl.squeeze;
         o.rotX = tl.rotX;
         o.rotY = tl.rotY;
         o.rotZ = tl.rotZ;
         o.pivot = tl.pivot;
+        o.pivotY = tl.pivotY;
         o.dx += tl.ddx;
         o.dy += tl.ddy;
         return o;
