@@ -492,60 +492,15 @@ public class RecentsPreview extends View {
         boolean bottom = b(Prefs.K_RAM_BOTTOM, Prefs.D_RAM_BOTTOM);
         int off = i(Prefs.K_RAM_OFFSET, Prefs.D_RAM_OFFSET);
         int opacity = Math.max(10, Math.min(100, i(Prefs.K_RAM_OPACITY, Prefs.D_RAM_OPACITY)));
-
-        float w = Math.min(screenW - 32 * d, 340 * d);
-        float h = (swap ? 116 : 94) * d;
-        float left = (screenW - w) / 2f;
-        float top = bottom ? screenH - 16 * d - off * d - h : 28 * d + off * d;
-        int a = opacity * 255 / 100;
-
-        p.setStyle(Paint.Style.FILL);
-        p.setShader(new LinearGradient(0, top, 0, top + h, Color_a(0xFF30323C, a),
-                Color_a(0xFF18191F, a), Shader.TileMode.CLAMP));
-        r.set(left, top, left + w, top + h);
-        canvas.drawRoundRect(r, 22 * d, 22 * d, p);
-        p.setShader(null);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(d);
-        p.setColor(0x33FFFFFF);
-        canvas.drawRoundRect(r, 22 * d, 22 * d, p);
-        p.setStyle(Paint.Style.FILL);
-
-        float pad = 18 * d;
-        p.setTextAlign(Paint.Align.LEFT);
-        p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        p.setTextSize(12 * d);
-        p.setColor(0xFFB8BCC8);
-        canvas.drawText("MEMORY", left + pad, top + 27 * d, p);
-        p.setTextAlign(Paint.Align.RIGHT);
-        p.setTextSize(15 * d);
-        p.setColor(0xFF3DDC97);
-        canvas.drawText("62%", left + w - pad, top + 28 * d, p);
-        p.setColor(0x26FFFFFF);
-        r.set(left + pad, top + 38 * d, left + w - pad, top + 48 * d);
-        canvas.drawRoundRect(r, 5 * d, 5 * d, p);
-        p.setColor(0xFF3DDC97);
-        r.set(left + pad, top + 38 * d, left + pad + (w - 2 * pad) * 0.62f, top + 48 * d);
-        canvas.drawRoundRect(r, 5 * d, 5 * d, p);
-
-        String[] vals = {String.format(Locale.US, "%.1f GB", 4.9), String.format(Locale.US, "%.1f GB", 3.0),
-                String.format(Locale.US, "%.1f GB", 7.9)};
-        String[] labs = {"Used", "Free", "Total"};
-        p.setTextAlign(Paint.Align.CENTER);
-        for (int q = 0; q < 3; q++) {
-            float cxx = left + pad + (w - 2 * pad) * (q * 2 + 1) / 6f;
-            p.setTextSize(16 * d);
-            p.setColor(0xFFFFFFFF);
-            canvas.drawText(vals[q], cxx, top + 72 * d, p);
-            p.setTextSize(11 * d);
-            p.setColor(0xFF9EA3AE);
-            canvas.drawText(labs[q], cxx, top + 87 * d, p);
-        }
-        if (swap) {
-            p.setTextSize(11 * d);
-            p.setColor(0xFF9EA3AE);
-            canvas.drawText("Swap  1.2 GB / 4.0 GB", left + w / 2f, top + 108 * d, p);
-        }
-        p.setTypeface(Typeface.DEFAULT);
+        int look = Math.max(0, Math.min(RamLooks.COUNT - 1, i(Prefs.K_RAM_LOOK, Prefs.D_RAM_LOOK)));
+        RamLooks.Data x = RamLooks.demo(swap, i(Prefs.K_RAM_COLOR, Prefs.D_RAM_COLOR),
+                b(Prefs.K_RAM_AUTO, Prefs.D_RAM_AUTO));
+        float[] sz = RamLooks.size(look, p, d, screenW, x);
+        float left = (screenW - sz[0]) / 2f;
+        float top = bottom ? screenH - 16 * d - off * d - sz[1] : 28 * d + off * d;
+        canvas.save();
+        canvas.translate(left, top);
+        RamLooks.draw(canvas, p, r, look, d, sz[0], sz[1], opacity, x);
+        canvas.restore();
     }
 }

@@ -81,7 +81,8 @@ public class MainActivity extends Activity {
     private static final String[] TABS = {"Style", "Cards", "Button", "Root", "RAM", "Presets"};
     /** Indexed by style id (see Prefs.STYLE_*). */
     private static final String[] STYLE_NAMES = {"Original", "Stack (old)", "Cover flow",
-            "iPhone style", "List", "Grid", "Stack", "Tilt stack", "Vertical list", "Slim list"};
+            "iPhone style", "List", "Grid", "Stack", "Tilt stack", "Vertical list", "Slim list",
+            "Carousel", "Fan", "Stairs", "Wheel", "Dock zoom"};
     private static final String[] STYLE_DESC = {
             "The launcher's stock Recents, not customizable",
             "Cards pile up behind each other",
@@ -92,11 +93,18 @@ public class MainActivity extends Activity {
             "Overlapping deck, older apps peek out behind",
             "Deck with an angled 3D fan",
             "Cards stacked top to bottom, newest at the bottom",
-            "Compact strips with app icon and name"};
+            "Compact strips with app icon and name",
+            "Cards swing around a ring",
+            "Fanned out like a hand of cards",
+            "Cards step down diagonally",
+            "A rolling drum of cards, newest at the bottom",
+            "Small cards that grow towards the middle"};
     /** Order the tiles are shown in (style ids). */
     private static final int[] STYLE_ORDER = {Prefs.STYLE_ORIGINAL, Prefs.STYLE_LIST,
             Prefs.STYLE_GRID, Prefs.STYLE_DECK, Prefs.STYLE_TILT, Prefs.STYLE_VLIST,
-            Prefs.STYLE_SLIM, Prefs.STYLE_STACK, Prefs.STYLE_COVERFLOW, Prefs.STYLE_IPHONE};
+            Prefs.STYLE_SLIM, Prefs.STYLE_CAROUSEL, Prefs.STYLE_FAN, Prefs.STYLE_STAIRS,
+            Prefs.STYLE_WHEEL, Prefs.STYLE_ZOOM, Prefs.STYLE_STACK, Prefs.STYLE_COVERFLOW,
+            Prefs.STYLE_IPHONE};
 
     private SharedPreferences sp;
     private SharedPreferences meta;
@@ -113,8 +121,11 @@ public class MainActivity extends Activity {
     private final List<String> presetNames = new ArrayList<>();
     private static final int REQ_EXPORT = 41;
     private static final int REQ_IMPORT = 42;
+    private static final int REQ_BACKUP = 43;
+    private static final int REQ_RESTORE = 44;
     private static final String[] BUILTIN = {"Stock", "Stack (old)", "Cover flow", "iPhone style",
-            "List", "Grid", "Stack", "Tilt stack", "Vertical list", "Slim list"};
+            "List", "Grid", "Stack", "Tilt stack", "Vertical list", "Slim list", "Carousel", "Fan",
+            "Stairs", "Wheel", "Dock zoom"};
     private SharedPreferences.OnSharedPreferenceChangeListener prefListener;
 
     @SuppressWarnings({"deprecation", "WorldReadableFiles"})
@@ -403,9 +414,15 @@ public class MainActivity extends Activity {
         LinearLayout c = newCard();
         cardTitle(c, "Recents style");
         int current = sp.getInt(Prefs.K_STYLE, Prefs.D_STYLE);
-        for (int row = 0; row < STYLE_ORDER.length / 2; row++) {
+        for (int row = 0; row < (STYLE_ORDER.length + 1) / 2; row++) {
             LinearLayout r = new LinearLayout(this);
             for (int col = 0; col < 2; col++) {
+                if (row * 2 + col >= STYLE_ORDER.length) {
+                    LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(0, 1, 1f);
+                    fl.leftMargin = dp(5);
+                    r.addView(new View(this), fl);
+                    continue;
+                }
                 final int idx = STYLE_ORDER[row * 2 + col];
                 LinearLayout tile = new LinearLayout(this);
                 tile.setOrientation(LinearLayout.VERTICAL);
@@ -631,7 +648,12 @@ public class MainActivity extends Activity {
         }));
     }
 
+    private List<RamView> ramDemos = new ArrayList<>();
+    private List<View> ramRows = new ArrayList<>();
+
     private void buildRamTab() {
+        ramDemos = new ArrayList<>();
+        ramRows = new ArrayList<>();
         LinearLayout c = newCard();
         cardTitle(c, "RAM info on Recents");
         toggle(c, Prefs.K_RAM_ON, "Show RAM used / free / total", null, Prefs.D_RAM_ON);
@@ -645,12 +667,49 @@ public class MainActivity extends Activity {
         toggle(c, Prefs.K_RAM_SWAP, "Also show swap / zram", null, Prefs.D_RAM_SWAP);
 
         c = newCard();
-        cardTitle(c, "Position and look");
+        cardTitle(c, "Look");
+        note(c, "Tap a look to use it.");
+        for (int i = 0; i < RamLooks.COUNT; i++) {
+            final int look = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(14), dp(12), dp(14), dp(12));
+            row.addView(text(RamLooks.NAMES[i], 14, TEXT, true));
+            TextView ds = text(RamLooks.DESCS[i], 11, SUB, false);
+            ds.setPadding(0, dp(2), 0, dp(10));
+            row.addView(ds);
+            RamView demo = new RamView(this, true, i);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.gravity = Gravity.CENTER_HORIZONTAL;
+            row.addView(demo, dlp);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    sp.edit().putInt(Prefs.K_RAM_LOOK, look).apply();
+                    refreshRamPreview();
+                }
+            });
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowLp.topMargin = dp(10);
+            c.addView(row, rowLp);
+            ramDemos.add(demo);
+            ramRows.add(row);
+        }
+
+        c = newCard();
+        cardTitle(c, "Position and color");
         toggle(c, Prefs.K_RAM_BOTTOM, "Show at the bottom", "Instead of the top",
                 Prefs.D_RAM_BOTTOM);
         slider(c, Prefs.K_RAM_OFFSET, "Distance from the edge", 0, 200, Prefs.D_RAM_OFFSET,
                 " dp", null);
-        slider(c, Prefs.K_RAM_OPACITY, "Card opacity", 10, 100, Prefs.D_RAM_OPACITY, "%", null);
+        slider(c, Prefs.K_RAM_OPACITY, "Background opacity", 10, 100, Prefs.D_RAM_OPACITY, "%",
+                null);
+        toggle(c, Prefs.K_RAM_AUTO, "Color by usage",
+                "Green, amber or red depending on how full memory is", Prefs.D_RAM_AUTO);
+        colorRow(c, Prefs.K_RAM_COLOR, "Fixed color (when the switch above is off)",
+                Prefs.D_RAM_COLOR, false);
         refreshRamPreview();
     }
 
@@ -714,6 +773,31 @@ public class MainActivity extends Activity {
                 i.addCategory(Intent.CATEGORY_OPENABLE);
                 i.setType("*/*");
                 startActivityForResult(i, REQ_IMPORT);
+            }
+        }), rowLp(false));
+
+        c = newCard();
+        cardTitle(c, "Backup");
+        note(c, "Saves everything in one file: all settings, protected apps, your presets and "
+                + "slider limits. Restoring replaces what is on this phone now.");
+        LinearLayout row3 = buttonRow(c);
+        row3.addView(rowButton("Back up all", true, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("application/json");
+                i.putExtra(Intent.EXTRA_TITLE, "recents-styler-backup.json");
+                startActivityForResult(i, REQ_BACKUP);
+            }
+        }), rowLp(true));
+        row3.addView(rowButton("Restore", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(i, REQ_RESTORE);
             }
         }), rowLp(false));
 
@@ -912,6 +996,8 @@ public class MainActivity extends Activity {
     private void collectSliders() {
         LinearLayout savedContent = content;
         RamView savedRam = ramPreview;
+        List<RamView> savedDemos = ramDemos;
+        List<View> savedRows = ramRows;
         content = new LinearLayout(this);
         try {
             buildCardsTab();
@@ -920,6 +1006,8 @@ public class MainActivity extends Activity {
         } finally {
             content = savedContent;
             ramPreview = savedRam;
+            ramDemos = savedDemos;
+            ramRows = savedRows;
         }
     }
 
@@ -1119,8 +1207,20 @@ public class MainActivity extends Activity {
 
     private void refreshRamPreview() {
         if (ramPreview == null) return;
-        ramPreview.configure(sp.getInt(Prefs.K_RAM_OPACITY, Prefs.D_RAM_OPACITY),
-                sp.getBoolean(Prefs.K_RAM_SWAP, Prefs.D_RAM_SWAP));
+        int op = sp.getInt(Prefs.K_RAM_OPACITY, Prefs.D_RAM_OPACITY);
+        boolean sw = sp.getBoolean(Prefs.K_RAM_SWAP, Prefs.D_RAM_SWAP);
+        int look = sp.getInt(Prefs.K_RAM_LOOK, Prefs.D_RAM_LOOK);
+        boolean auto = sp.getBoolean(Prefs.K_RAM_AUTO, Prefs.D_RAM_AUTO);
+        int col = sp.getInt(Prefs.K_RAM_COLOR, Prefs.D_RAM_COLOR);
+        ramPreview.configure(op, sw, look, auto, col);
+        for (int i = 0; i < ramDemos.size(); i++) {
+            ramDemos.get(i).configure(op, sw, i, auto, col);
+            GradientDrawable g = new GradientDrawable();
+            g.setCornerRadius(dp(16));
+            g.setColor(i == look ? 0xFF1F4A3F : CARD_HI);
+            g.setStroke(dp(2), i == look ? ACCENT : CARD_HI);
+            ramRows.get(i).setBackground(g);
+        }
         ramPreview.setVisibility(sp.getBoolean(Prefs.K_RAM_ON, Prefs.D_RAM_ON)
                 ? View.VISIBLE : View.GONE);
     }
@@ -1286,6 +1386,16 @@ public class MainActivity extends Activity {
             o.put(Prefs.K_STYLE, Prefs.STYLE_VLIST);
         } else if ("Slim list".equals(name)) {
             o.put(Prefs.K_STYLE, Prefs.STYLE_SLIM);
+        } else if ("Carousel".equals(name)) {
+            o.put(Prefs.K_STYLE, Prefs.STYLE_CAROUSEL);
+        } else if ("Fan".equals(name)) {
+            o.put(Prefs.K_STYLE, Prefs.STYLE_FAN);
+        } else if ("Stairs".equals(name)) {
+            o.put(Prefs.K_STYLE, Prefs.STYLE_STAIRS);
+        } else if ("Wheel".equals(name)) {
+            o.put(Prefs.K_STYLE, Prefs.STYLE_WHEEL);
+        } else if ("Dock zoom".equals(name)) {
+            o.put(Prefs.K_STYLE, Prefs.STYLE_ZOOM);
         } else if ("Cover flow".equals(name)) {
             o.put(Prefs.K_STYLE, Prefs.STYLE_COVERFLOW);
             o.put(Prefs.K_SPACING, 40);
@@ -1427,7 +1537,44 @@ public class MainActivity extends Activity {
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         try {
-            if (req == REQ_EXPORT) {
+            if (req == REQ_BACKUP) {
+                OutputStream os = getContentResolver().openOutputStream(uri);
+                if (os != null) {
+                    os.write(buildBackup().toString(2).getBytes("UTF-8"));
+                    os.close();
+                }
+                Toast.makeText(this, "Backup saved", Toast.LENGTH_SHORT).show();
+            } else if (req == REQ_RESTORE) {
+                InputStream is = getContentResolver().openInputStream(uri);
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while (is != null && (n = is.read(buf)) > 0) bos.write(buf, 0, n);
+                if (is != null) is.close();
+                final JSONObject in = new JSONObject(bos.toString("UTF-8"));
+                if (!in.has("settings")) throw new Exception("not a backup file");
+                new AlertDialog.Builder(this)
+                        .setTitle("Restore this backup?")
+                        .setMessage("All current settings, presets and slider limits are replaced "
+                                + "by the ones in the file.")
+                        .setPositiveButton("Restore",
+                                new android.content.DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(android.content.DialogInterface dd, int w) {
+                                        try {
+                                            applyBackup(in);
+                                            Toast.makeText(MainActivity.this, "Backup restored",
+                                                    Toast.LENGTH_SHORT).show();
+                                        } catch (Exception e) {
+                                            Toast.makeText(MainActivity.this,
+                                                    "That didn't work: " + e.getMessage(),
+                                                    Toast.LENGTH_LONG).show();
+                                        }
+                                    }
+                                })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            } else if (req == REQ_EXPORT) {
                 JSONObject out = new JSONObject();
                 out.put("presets", loadPresets());
                 OutputStream os = getContentResolver().openOutputStream(uri);
@@ -1463,6 +1610,78 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Toast.makeText(this, "That didn't work: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    // ================================================================ backup
+    /** Every setting of the module plus presets and slider limits, in one JSON object. */
+    private JSONObject buildBackup() throws Exception {
+        JSONObject root = new JSONObject();
+        root.put("app", "RecentsStyler");
+        root.put("version", 1);
+        JSONObject settings = new JSONObject();
+        for (Map.Entry<String, ?> e : sp.getAll().entrySet()) {
+            Object v = e.getValue();
+            JSONObject o = new JSONObject();
+            if (v instanceof Boolean) {
+                o.put("t", "b");
+            } else if (v instanceof Integer) {
+                o.put("t", "i");
+            } else if (v instanceof Long) {
+                o.put("t", "l");
+            } else if (v instanceof Float) {
+                o.put("t", "f");
+            } else if (v instanceof String) {
+                o.put("t", "s");
+            } else {
+                continue;
+            }
+            o.put("v", v);
+            settings.put(e.getKey(), o);
+        }
+        root.put("settings", settings);
+        root.put("presets", loadPresets());
+        JSONObject ranges = new JSONObject();
+        for (Map.Entry<String, ?> e : meta.getAll().entrySet()) {
+            if ((e.getKey().startsWith("rmin_") || e.getKey().startsWith("rmax_"))
+                    && e.getValue() instanceof Integer) {
+                ranges.put(e.getKey(), e.getValue());
+            }
+        }
+        root.put("ranges", ranges);
+        return root;
+    }
+
+    private void applyBackup(JSONObject in) throws Exception {
+        JSONObject settings = in.getJSONObject("settings");
+        SharedPreferences.Editor ed = sp.edit();
+        ed.clear();
+        Iterator<String> it = settings.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            JSONObject o = settings.getJSONObject(k);
+            String t = o.getString("t");
+            if ("b".equals(t)) ed.putBoolean(k, o.getBoolean("v"));
+            else if ("i".equals(t)) ed.putInt(k, o.getInt("v"));
+            else if ("l".equals(t)) ed.putLong(k, o.getLong("v"));
+            else if ("f".equals(t)) ed.putFloat(k, (float) o.getDouble("v"));
+            else if ("s".equals(t)) ed.putString(k, o.getString("v"));
+        }
+        ed.apply();
+        SharedPreferences.Editor me = meta.edit();
+        for (String k : new ArrayList<>(meta.getAll().keySet())) {
+            if (k.startsWith("rmin_") || k.startsWith("rmax_")) me.remove(k);
+        }
+        if (in.has("ranges")) {
+            JSONObject r = in.getJSONObject("ranges");
+            Iterator<String> ri = r.keys();
+            while (ri.hasNext()) {
+                String k = ri.next();
+                me.putInt(k, r.getInt(k));
+            }
+        }
+        me.apply();
+        if (in.has("presets")) storePresets(in.getJSONObject("presets"));
+        selectTab(tab);
     }
 
     // ================================================================ root + protected apps

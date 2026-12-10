@@ -117,6 +117,9 @@ public class Hook implements IXposedHookLoadPackage {
     private static volatile int ramOffset = Prefs.D_RAM_OFFSET;
     private static volatile int ramOpacity = Prefs.D_RAM_OPACITY;
     private static volatile boolean ramSwap = Prefs.D_RAM_SWAP;
+    private static volatile int ramLook = Prefs.D_RAM_LOOK;
+    private static volatile boolean ramAuto = Prefs.D_RAM_AUTO;
+    private static volatile int ramColor = Prefs.D_RAM_COLOR;
     private static RamView ramView;
     private static boolean ramTicking;
     private static int ramVersion = -1;
@@ -226,6 +229,9 @@ public class Hook implements IXposedHookLoadPackage {
         ramOffset = xp.getInt(Prefs.K_RAM_OFFSET, Prefs.D_RAM_OFFSET);
         ramOpacity = xp.getInt(Prefs.K_RAM_OPACITY, Prefs.D_RAM_OPACITY);
         ramSwap = xp.getBoolean(Prefs.K_RAM_SWAP, Prefs.D_RAM_SWAP);
+        ramLook = xp.getInt(Prefs.K_RAM_LOOK, Prefs.D_RAM_LOOK);
+        ramAuto = xp.getBoolean(Prefs.K_RAM_AUTO, Prefs.D_RAM_AUTO);
+        ramColor = xp.getInt(Prefs.K_RAM_COLOR, Prefs.D_RAM_COLOR);
         cfgVersion++;
         clearBottomDp = xp.getInt(Prefs.K_CLEAR_BOTTOM, Prefs.D_CLEAR_BOTTOM);
         gapPct = xp.getInt(Prefs.K_GAP, Prefs.D_GAP);
@@ -1289,7 +1295,7 @@ public class Hook implements IXposedHookLoadPackage {
             }
             if (ramVersion != cfgVersion) {
                 ramVersion = cfgVersion;
-                ramView.configure(ramOpacity, ramSwap);
+                ramView.configure(ramOpacity, ramSwap, ramLook, ramAuto, ramColor);
                 WindowInsets wi = rv.getRootWindowInsets();
                 int topInset = wi != null ? wi.getSystemWindowInsetTop() : Math.round(24 * d);
                 int bottomInset = wi != null ? wi.getSystemWindowInsetBottom() : 0;

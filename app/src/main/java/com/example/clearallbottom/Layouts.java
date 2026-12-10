@@ -13,12 +13,12 @@ final class Layouts {
     private Layouts() {}
 
     static boolean isLayoutStyle(int s) {
-        return s >= Prefs.STYLE_LIST && s <= Prefs.STYLE_SLIM;
+        return s >= Prefs.STYLE_LIST && s <= Prefs.STYLE_ZOOM;
     }
 
     /** Vertical list / slim list only show the top strip of each card. */
     static boolean usesClip(int s) {
-        return s == Prefs.STYLE_VLIST || s == Prefs.STYLE_SLIM;
+        return s == Prefs.STYLE_VLIST || s == Prefs.STYLE_SLIM || s == Prefs.STYLE_WHEEL;
     }
 
     static final class Params {
@@ -156,24 +156,97 @@ final class Layouts {
                 break;
             }
             case Prefs.STYLE_VLIST:
-            case Prefs.STYLE_SLIM: {
+            case Prefs.STYLE_SLIM:
+            case Prefs.STYLE_WHEEL: {
                 boolean slim = style == Prefs.STYLE_SLIM;
+                boolean wheel = style == Prefs.STYLE_WHEEL;
                 float base = (slim ? 0.86f : 0.80f) * W / w0;
                 float scale = Math.max(0.5f, 1f - p.shrink * Math.min(tt, 2f));
-                o.sx = base * sizeX * scale;
-                o.sy = base * sizeY * scale;
-                float frac = slim ? 0.10f : 0.34f;
+                float frac = slim ? 0.10f : wheel ? 0.30f : 0.34f;
                 float winTop = Math.min(0f, thumbTop) - 48f * d;
                 float winBottom = thumbTop + frac * thumbH;
                 float winH = (winBottom - winTop) * base * sizeY;
                 float pitch = winH + (slim ? 8f : 10f) * d * gapF;
                 float wc = (winTop + winBottom) / 2f - h0 / 2f;
+                float pos = t * pitch;
+                o.alpha = clamp(1f - p.fade * tt, 0f, 1f);
+                o.visible = tt <= maxDepth;
+                if (wheel) {
+                    // a drum: rows get closer together, smaller and dimmer towards the edges
+                    float ang = clamp(t * 0.62f, -1.45f, 1.45f);
+                    float cs = (float) Math.cos(ang);
+                    pos = (float) Math.sin(ang) / 0.62f * pitch;
+                    scale *= 0.55f + 0.45f * cs;
+                    o.alpha *= clamp(cs * cs, 0f, 1f);
+                    o.visible = o.visible && Math.abs(t * 0.62f) < 1.4f;
+                }
+                o.sx = base * sizeX * scale;
+                o.sy = base * sizeY * scale;
                 // newest at the bottom, close to the thumb; older cards stack upwards
-                o.dy = t * pitch - wc * o.sy;
+                o.dy = pos - wc * o.sy;
                 o.clipTop = winTop;
                 o.clipBottom = winBottom;
+                o.visible = o.visible && Math.abs(pos) <= H * 0.6f;
+                break;
+            }
+            case Prefs.STYLE_CAROUSEL: {
+                // cards on a ring seen from the front: sideways swing, small and dim at the back
+                float ang = (float) Math.toRadians(t * 36f * gapF);
+                float cs = (float) Math.cos(ang), sn = (float) Math.sin(ang);
+                float front = (1f + cs) / 2f;
+                float scale = 0.55f + 0.45f * front;
+                o.sx = scale * sizeX;
+                o.sy = scale * sizeY;
+                o.dx = sn * 0.62f * W;
+                o.dy = -(1f - front) * 0.06f * H;
+                o.alpha = clamp(0.25f + 0.75f * front - p.fade * tt, 0f, 1f);
+                o.z = cs;
+                o.visible = tt <= maxDepth + 1f && cs > -0.35f;
+                break;
+            }
+            case Prefs.STYLE_FAN: {
+                // like a hand of cards: fanned out around a point below them
+                float a = t * 11f * gapF;
+                double ar = Math.toRadians(a);
+                float radius = h0 * 0.95f;
+                float scale = Math.max(0.6f, 1f - p.shrink * Math.min(tt, 3f));
+                o.sx = scale * sizeX;
+                o.sy = scale * sizeY;
+                o.dx = radius * (float) Math.sin(ar);
+                o.dy = radius * (1f - (float) Math.cos(ar));
+                o.rotZ = a;
                 o.alpha = clamp(1f - p.fade * tt, 0f, 1f);
-                o.visible = tt <= maxDepth && Math.abs(t * pitch) <= H * 0.6f;
+                o.visible = tt <= maxDepth;
+                break;
+            }
+            case Prefs.STYLE_STAIRS: {
+                float scale = Math.max(0.6f, 1f - p.shrink * Math.min(tt, 3f));
+                o.sx = scale * sizeX;
+                o.sy = scale * sizeY;
+                o.dx = t * step * 0.40f * gapF;
+                o.dy = t * 0.075f * H * gapF;
+                o.alpha = clamp(1f - p.fade * tt, 0f, 1f);
+                o.visible = tt <= maxDepth;
+                break;
+            }
+            case Prefs.STYLE_ZOOM: {
+                // a dock: small cards in a row that grow towards the middle
+                float b = 0.40f, pk = 0.92f;
+                float x = 0f;
+                int steps = 12;
+                for (int i = 0; i < steps; i++) {
+                    float tau = (i + 0.5f) / steps * tt;
+                    float sc = b + (pk - b) * (float) Math.exp(-tau * tau / 0.45f);
+                    x += tt / steps * w0 * sc * 0.66f * gapF;
+                }
+                float sc = b + (pk - b) * (float) Math.exp(-tt * tt / 0.45f);
+                o.sx = sc * sizeX;
+                o.sy = sc * sizeY;
+                o.dx = s * x;
+                // bottoms line up with the big card's bottom, the whole row sits a bit lower
+                o.dy = h0 * sizeY * (pk - sc) / 2f + 0.08f * H;
+                o.alpha = clamp(1f - p.fade * tt, 0f, 1f);
+                o.visible = tt <= maxDepth + 3f;
                 break;
             }
             default:
@@ -188,7 +261,7 @@ final class Layouts {
         o.sx *= tl.squeeze;
         o.rotX = tl.rotX;
         o.rotY = tl.rotY;
-        o.rotZ = tl.rotZ;
+        o.rotZ += tl.rotZ;
         o.pivot = tl.pivot;
         o.pivotY = tl.pivotY;
         o.dx += tl.ddx;

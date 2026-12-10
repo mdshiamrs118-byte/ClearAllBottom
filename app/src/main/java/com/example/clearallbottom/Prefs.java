@@ -18,6 +18,11 @@ public final class Prefs {
     public static final int STYLE_TILT = 7;
     public static final int STYLE_VLIST = 8;
     public static final int STYLE_SLIM = 9;
+    public static final int STYLE_CAROUSEL = 10;
+    public static final int STYLE_FAN = 11;
+    public static final int STYLE_STAIRS = 12;
+    public static final int STYLE_WHEEL = 13;
+    public static final int STYLE_ZOOM = 14;
 
     public static final String K_STYLE = "style";
     public static final String K_WIDTH = "width_pct";
@@ -62,6 +67,9 @@ public final class Prefs {
     public static final String K_RAM_OFFSET = "ram_offset_dp";
     public static final String K_RAM_OPACITY = "ram_opacity";
     public static final String K_RAM_SWAP = "ram_swap";
+    public static final String K_RAM_LOOK = "ram_look";
+    public static final String K_RAM_AUTO = "ram_auto_color";
+    public static final String K_RAM_COLOR = "ram_color";
     public static final String K_PIN = "pin_clear_all";
     public static final String K_CLEAR_BOTTOM = "clear_bottom_dp";
     public static final String K_GAP = "gap_pct";
@@ -109,6 +117,9 @@ public final class Prefs {
     public static final int D_RAM_OFFSET = 12;
     public static final int D_RAM_OPACITY = 80;
     public static final boolean D_RAM_SWAP = false;
+    public static final int D_RAM_LOOK = 1;
+    public static final boolean D_RAM_AUTO = true;
+    public static final int D_RAM_COLOR = 0xFF3DDC97;
     public static final boolean D_PIN = true;
     public static final int D_CLEAR_BOTTOM = 72;
     public static final int D_TILT_V = 0;
