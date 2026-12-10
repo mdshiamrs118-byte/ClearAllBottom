@@ -526,9 +526,11 @@ public class MainActivity extends Activity {
                             openStylePage(idx);
                         }
                     });
-                    tile.addView(pencil, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 0f);
+                    pl.gravity = Gravity.TOP;
+                    tile.addView(pencil, pl);
                 }
                 tile.setOnClickListener(new View.OnClickListener() {
                     @Override
